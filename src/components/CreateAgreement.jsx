@@ -1,96 +1,101 @@
-import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useReadContract } from 'wagmi'
-import { encodeFunctionData, parseEventLogs, zeroAddress } from 'viem'
+import { encodeFunctionData, parseEventLogs, isAddress, zeroAddress } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
-import { AGREEMENT_REGISTRY_ADDRESS, AGREEMENT_REGISTRY_ABI } from '../contracts/config'
+import { LEXCHAIN_ADDRESS, LEXCHAIN_ABI, MAX_PARTIES, EXPLORER_URL } from '../contracts/config'
 import { uploadToPinata, generateContentHash } from '../pinata'
+import { encryptFile } from '../docCrypto'
+import { extractText } from '../extractText'
 import { summarizeTandC } from '../groq'
 import { useLexWallet, publicClient } from '../useLexWallet'
-import { extractText } from '../extractText'
-const AGREEMENT_TYPES = [
-  { id: 'tandc', label: 'T&C / Privacy Policy', icon: '📋' },
-  { id: 'rental', label: 'Rental Agreement', icon: '🏠' },
-  { id: 'employment', label: 'Employment Contract', icon: '💼' },
-  { id: 'nda', label: 'NDA', icon: '🔒' },
-  { id: 'freelance', label: 'Freelance Contract', icon: '💻' },
-  { id: 'insurance', label: 'Insurance Policy', icon: '🛡️' },
-  { id: 'lease', label: 'Lease Agreement', icon: '🔑' },
-  { id: 'partnership', label: 'Partnership Agreement', icon: '🤝' },
-]
+import {
+  AGREEMENT_TYPES, typeLabel, isZero, sameAddress,
+  buildInviteLink, saveInvite, friendlyError,
+} from '../lexchain'
+import { notify } from '../notify'
 
 const ZERO_BYTES32 = '0x0000000000000000000000000000000000000000000000000000000000000000'
+const emptyParty = () => ({ mode: 'invite', name: '', wallet: '', slug: '', found: null })
 
 function CreateAgreement() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const renewId = searchParams.get('renew')
   const { address, sendTx, ready } = useLexWallet()
+
   const [step, setStep] = useState(1)
   const [agreementType, setAgreementType] = useState('')
-  const [form, setForm] = useState({
-    title: '', description: '', partyBAddress: '', partyBName: '', endDate: '',
-  })
-  const [partyMode, setPartyMode] = useState('invite') // 'invite' | 'wallet'
+  const [form, setForm] = useState({ title: '', description: '', endDate: '', creatorName: '' })
+  const [parties, setParties] = useState([emptyParty()])
   const [signNow, setSignNow] = useState(true)
+  const [previousId, setPreviousId] = useState(ZERO_BYTES32)
 
   const [file, setFile] = useState(null)
-  const [fileText, setFileText] = useState('')
   const [uploading, setUploading] = useState(false)
-  const [uploadedCID, setUploadedCID] = useState('')
-  const [uploadedHash, setUploadedHash] = useState('')
-  const [uploadSuccess, setUploadSuccess] = useState(false)
+  const [uploaded, setUploaded] = useState(null) // { cid, hash }
   const [summarizing, setSummarizing] = useState(false)
   const [aiSummary, setAiSummary] = useState(null)
 
-  const [searchSlug, setSearchSlug] = useState('')
-  const [foundBusiness, setFoundBusiness] = useState(null)
-  const [searching, setSearching] = useState(false)
-
   const [isPending, setIsPending] = useState(false)
   const [error, setError] = useState(null)
-  const [created, setCreated] = useState(null) // { id, link, isInvite, txHash }
-  const [linkCopied, setLinkCopied] = useState(false)
+  const [created, setCreated] = useState(null) // { id, txHash, links: [{ name, link | null }] }
+  const [copiedIndex, setCopiedIndex] = useState(null)
 
-  const { refetch: searchBusiness } = useReadContract({
-    address: AGREEMENT_REGISTRY_ADDRESS,
-    abi: AGREEMENT_REGISTRY_ABI,
-    functionName: 'getBusinessBySlug',
-    args: [searchSlug],
-    query: { enabled: false },
+  const { data: myBusiness } = useReadContract({
+    address: LEXCHAIN_ADDRESS,
+    abi: LEXCHAIN_ABI,
+    functionName: 'getBusiness',
+    args: [address],
+    query: { enabled: !!address },
   })
+  const hasBusiness = myBusiness && Number(myBusiness.registeredAt) > 0
 
-  const handleSearchBusiness = async () => {
-    if (!searchSlug) return
-    setSearching(true)
-    setFoundBusiness(null)
-    try {
-      const result = await searchBusiness()
-      if (result.data) {
-        setFoundBusiness(result.data)
-        setForm(f => ({ ...f, partyBAddress: result.data.wallet, partyBName: result.data.name }))
-      } else {
-        alert('Business not found')
+  // ============ RENEWAL PREFILL ============
+  useEffect(() => {
+    if (!renewId || !address) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const [old, oldParties] = await Promise.all([
+          publicClient.readContract({ address: LEXCHAIN_ADDRESS, abi: LEXCHAIN_ABI, functionName: 'getAgreement', args: [renewId] }),
+          publicClient.readContract({ address: LEXCHAIN_ADDRESS, abi: LEXCHAIN_ABI, functionName: 'getParties', args: [renewId] }),
+        ])
+        if (cancelled) return
+        setAgreementType(old.agreementType)
+        setForm(f => ({ ...f, title: `${old.title} (Renewal)`, description: old.description }))
+        setPreviousId(renewId)
+        const others = oldParties
+          .filter(p => !sameAddress(p.wallet, address))
+          .map(p => isZero(p.wallet)
+            ? { ...emptyParty(), name: p.name }
+            : { ...emptyParty(), mode: 'wallet', name: p.name, wallet: p.wallet })
+        if (others.length) setParties(others)
+        setStep(2)
+      } catch (err) {
+        if (!cancelled) setError('Could not load the agreement to renew: ' + friendlyError(err))
       }
-    } catch {
-      alert('Business not found')
-    }
-    setSearching(false)
-  }
+    })()
+    return () => { cancelled = true }
+  }, [renewId, address])
 
+  // ============ DOCUMENT ============
   const handleFileUpload = async (e) => {
-    const selectedFile = e.target.files[0]
-    if (!selectedFile) return
-    setFile(selectedFile)
+    const selected = e.target.files[0]
+    if (!selected) return
+    setFile(selected)
     setUploading(true)
-    setUploadSuccess(false)
+    setUploaded(null)
     setAiSummary(null)
+    setError(null)
     try {
-      setUploadedHash(await generateContentHash(selectedFile))
-      const result = await uploadToPinata(selectedFile)
-      setUploadedCID(result.cid)
-      
-      setUploadSuccess(true)
+      const hash = await generateContentHash(selected)          // fingerprint of the ORIGINAL file
+      const encrypted = await encryptFile(selected)              // only ciphertext leaves the browser
+      const { cid } = await uploadToPinata(encrypted)
+      setUploaded({ cid, hash })
     } catch (err) {
-      alert('Upload failed: ' + err.message)
+      setError('Upload failed: ' + friendlyError(err))
+      setFile(null)
     } finally {
       setUploading(false)
     }
@@ -103,241 +108,257 @@ function CreateAgreement() {
       const text = await extractText(await file.arrayBuffer())
       setAiSummary(await summarizeTandC(text))
     } catch (err) {
-      alert('AI summarization failed: ' + err.message)
+      setError('AI summary failed: ' + friendlyError(err))
     } finally {
       setSummarizing(false)
     }
   }
 
+  // ============ PARTIES ============
+  const updateParty = (i, patch) => setParties(ps => ps.map((p, idx) => (idx === i ? { ...p, ...patch } : p)))
+  const addParty = () => parties.length < MAX_PARTIES - 1 && setParties(ps => [...ps, emptyParty()])
+  const removeParty = (i) => setParties(ps => ps.filter((_, idx) => idx !== i))
+
+  const findBusiness = async (i) => {
+    const slug = parties[i].slug.trim().toLowerCase()
+    if (!slug) return
+    try {
+      const b = await publicClient.readContract({
+        address: LEXCHAIN_ADDRESS, abi: LEXCHAIN_ABI, functionName: 'getBusinessBySlug', args: [slug],
+      })
+      updateParty(i, { found: b, wallet: b.wallet, name: parties[i].name || b.name })
+    } catch {
+      updateParty(i, { found: false })
+    }
+  }
+
+  const partiesError = () => {
+    if (!hasBusiness && !form.creatorName.trim()) return 'Please enter your own name.'
+    if (parties.length === 0) return 'Add at least one other party.'
+    const seen = new Set()
+    for (const [i, p] of parties.entries()) {
+      if (!p.name.trim()) return `Party ${i + 2}: please enter a name.`
+      if (p.mode === 'wallet') {
+        if (!isAddress(p.wallet.trim())) return `Party ${i + 2}: enter a valid wallet address or find a business.`
+        const w = p.wallet.trim().toLowerCase()
+        if (sameAddress(w, address)) return `Party ${i + 2}: that's your own wallet.`
+        if (seen.has(w)) return `Party ${i + 2}: this wallet is already added.`
+        seen.add(w)
+      }
+    }
+    return null
+  }
+
+  // ============ CREATE ============
   const handleCreate = async () => {
     setError(null)
-
-    if (!form.title || !uploadedCID || !form.endDate) {
-      setError('Please complete all fields')
-      return
-    }
-    if (partyMode === 'invite' && !form.partyBName.trim()) {
-      setError("Please enter the other party's name")
-      return
-    }
-    if (partyMode === 'wallet') {
-      if (!form.partyBAddress.trim()) {
-        setError("Please enter the other party's wallet address")
-        return
-      }
-      if (address && address.toLowerCase() === form.partyBAddress.trim().toLowerCase()) {
-        setError('Party B cannot be your own wallet address.')
-        return
-      }
-    }
-    const endDateTimestamp = Math.floor(new Date(form.endDate).getTime() / 1000)
-    if (endDateTimestamp <= Math.floor(Date.now() / 1000)) {
-      setError('End date must be in the future.')
-      return
-    }
+    const pErr = partiesError()
+    if (pErr) return setError(pErr)
+    if (!form.title.trim() || !uploaded) return setError('Please add a title and upload the document.')
+    const endTs = Math.floor(new Date(form.endDate).getTime() / 1000)
+    if (!form.endDate || endTs <= Math.floor(Date.now() / 1000)) return setError('End date must be in the future.')
 
     setIsPending(true)
     try {
-      let inviteKey = null
-      let inviteSigner = zeroAddress
-      let partyB = zeroAddress
-
-      if (partyMode === 'invite') {
-        inviteKey = generatePrivateKey()
-        inviteSigner = privateKeyToAccount(inviteKey).address
-      } else {
-        partyB = form.partyBAddress.trim()
-      }
+      // One invite key per invited party
+      const inviteKeys = parties.map(p => (p.mode === 'invite' ? generatePrivateKey() : null))
+      const partyInputs = parties.map((p, i) => ({
+        wallet: p.mode === 'wallet' ? p.wallet.trim() : zeroAddress,
+        name: p.name.trim(),
+        inviteSigner: inviteKeys[i] ? privateKeyToAccount(inviteKeys[i]).address : zeroAddress,
+      }))
 
       const data = encodeFunctionData({
-        abi: AGREEMENT_REGISTRY_ABI,
+        abi: LEXCHAIN_ABI,
         functionName: 'createAgreement',
-        args: [
+        args: [{
           agreementType,
-          form.title,
-          form.description,
-          uploadedCID,
-          uploadedHash,
-          partyB,
-          form.partyBName,
-          BigInt(endDateTimestamp),
-          ZERO_BYTES32,
-          inviteSigner,
+          title: form.title.trim(),
+          description: form.description.trim(),
+          ipfsCID: uploaded.cid,
+          contentHash: uploaded.hash,
+          endDate: BigInt(endTs),
+          previousAgreementId: previousId,
+          creatorName: form.creatorName.trim(),
+          parties: partyInputs,
           signNow,
-        ],
+        }],
       })
 
-      const hash = await sendTx({ to: AGREEMENT_REGISTRY_ADDRESS, data })
+      const { hash, receipt } = await sendTx({ to: LEXCHAIN_ADDRESS, data })
+      const [event] = parseEventLogs({ abi: LEXCHAIN_ABI, eventName: 'AgreementCreated', logs: receipt.logs })
+      const id = event?.args?.id
+      if (!id) throw new Error('Agreement created, but its ID could not be read. Check My Agreements.')
 
-      // Find the new agreement ID from the AgreementCreated event
-      const receipt = await publicClient.getTransactionReceipt({ hash })
-      const events = parseEventLogs({
-        abi: AGREEMENT_REGISTRY_ABI,
-        eventName: 'AgreementCreated',
-        logs: receipt.logs,
+      // Party index on-chain: creator = 0, so form row i = party i + 1
+      const links = parties.map((p, i) => {
+        if (!inviteKeys[i]) return { name: p.name, link: null }
+        saveInvite(id, 'party', i + 1, inviteKeys[i])
+        return { name: p.name, link: buildInviteLink(id, 'party', i + 1, inviteKeys[i]) }
       })
-      const id = events[0]?.args?.id
-      if (!id) throw new Error('Agreement created, but could not read its ID. Check My Agreements.')
-
-      const baseLink = `${window.location.origin}/agreement/${id}`
-      const link = inviteKey ? `${baseLink}#invite=${inviteKey}` : baseLink
-
-      if (inviteKey) {
-        try { localStorage.setItem(`lexchain-invite-${id}`, inviteKey) } catch { /* storage unavailable */ }
-      }
-
-      setCreated({ id, link, isInvite: !!inviteKey, txHash: hash })
+      notify(id, 'created')
+      setCreated({ id, txHash: hash, links })
     } catch (err) {
       console.error('Create error:', err)
-      setError(err.shortMessage || err.message)
+      setError(friendlyError(err))
     } finally {
       setIsPending(false)
     }
   }
 
-  const copyLink = () => {
-    navigator.clipboard.writeText(created.link)
-    setLinkCopied(true)
-    setTimeout(() => setLinkCopied(false), 2000)
+  const copy = (text, i) => {
+    navigator.clipboard.writeText(text)
+    setCopiedIndex(i)
+    setTimeout(() => setCopiedIndex(null), 2000)
   }
 
-  const whatsappLink = created
-    ? `https://wa.me/?text=${encodeURIComponent(`Please review and sign "${form.title}" on LexChain: ${created.link}`)}`
-    : ''
+  const whatsapp = (name, link) =>
+    `https://wa.me/?text=${encodeURIComponent(`Hi ${name}, please review and sign "${form.title}" on LexChain: ${link}`)}`
 
-  // ============ SUCCESS SCREEN ============
+  const errorBox = error && (
+    <div className="tx-status error" style={{ marginBottom: '12px' }}>
+      <span>❌</span><span style={{ fontSize: '12px', wordBreak: 'break-word' }}>{error}</span>
+    </div>
+  )
+
+  // ============ SUCCESS ============
   if (created) {
     return (
-      <div className="card card-glow" style={{ padding: '32px' }}>
+      <div className="card card-glow" style={{ padding: '28px' }}>
         <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-          <p style={{ fontSize: '48px', marginBottom: '12px' }}>🎉</p>
+          <p style={{ fontSize: '44px', marginBottom: '10px' }}>🎉</p>
           <p style={{ fontSize: '18px', fontWeight: '700', marginBottom: '6px' }}>Agreement Created!</p>
           <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-            {signNow ? 'You have already signed it.' : "You haven't signed yet — you can sign anytime from the agreement page."}
+            {signNow ? "You've signed it." : "You haven't signed yet — you can sign from the agreement page."}
+            {' '}Now send each person their link.
           </p>
         </div>
 
-        <label className="label">
-          {created.isInvite ? `Invite link for ${form.partyBName}` : 'Agreement link'}
-        </label>
-        <input className="input" readOnly value={created.link}
-          onFocus={e => e.target.select()} style={{ fontFamily: 'monospace', fontSize: '11px', marginBottom: '10px' }} />
+        {created.links.map((l, i) => (
+          <div key={i} style={{ padding: '12px', borderRadius: '10px', border: '1px solid var(--border)', marginBottom: '10px' }}>
+            <p style={{ fontSize: '13px', fontWeight: '600', marginBottom: '8px' }}>{l.name}</p>
+            {l.link ? (
+              <>
+                <input className="input" readOnly value={l.link} onFocus={e => e.target.select()}
+                  style={{ fontFamily: 'monospace', fontSize: '11px', marginBottom: '8px' }} />
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button className="btn btn-primary" style={{ flex: 1, minWidth: '120px' }} onClick={() => copy(l.link, i)}>
+                    {copiedIndex === i ? '✅ Copied!' : '🔗 Copy link'}
+                  </button>
+                  <a className="btn btn-outline" style={{ flex: 1, minWidth: '120px', textDecoration: 'none' }}
+                    href={whatsapp(l.name, l.link)} target="_blank" rel="noopener noreferrer">💬 WhatsApp</a>
+                </div>
+              </>
+            ) : (
+              <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                Added by wallet — it's already in their My Agreements.
+              </p>
+            )}
+          </div>
+        ))}
 
-        <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
-          <button className="btn btn-primary" style={{ flex: 1 }} onClick={copyLink}>
-            {linkCopied ? '✅ Copied!' : '🔗 Copy link'}
-          </button>
-          <a className="btn btn-outline" style={{ flex: 1, textDecoration: 'none' }}
-            href={whatsappLink} target="_blank" rel="noopener noreferrer">
-            💬 Share on WhatsApp
-          </a>
-        </div>
-
-        {created.isInvite && (
+        {created.links.some(l => l.link) && (
           <div className="tx-status pending" style={{ marginBottom: '16px' }}>
             <span>🔐</span>
             <span style={{ fontSize: '12px' }}>
-              This link works like a key — whoever opens it first can sign as Party B. Send it only to {form.partyBName}.
+              Each link works like a key — whoever opens it first joins as that person. Send each link only to the right person.
             </span>
           </div>
         )}
 
         <div style={{ display: 'flex', gap: '8px' }}>
-          <button className="btn btn-outline" style={{ flex: 1 }} onClick={() => navigate(`/agreement/${created.id}`)}>
-            Open agreement
-          </button>
-          <button className="btn btn-outline" style={{ flex: 1 }} onClick={() => navigate('/')}>
-            My Agreements
-          </button>
+          <button className="btn btn-outline" style={{ flex: 1 }} onClick={() => navigate(`/agreement/${created.id}`)}>Open agreement</button>
+          <button className="btn btn-outline" style={{ flex: 1 }} onClick={() => navigate('/')}>My Agreements</button>
         </div>
-
-        <a href={`https://basescan.org/tx/${created.txHash}`} target="_blank" rel="noopener noreferrer"
+        <a href={`${EXPLORER_URL}/tx/${created.txHash}`} target="_blank" rel="noopener noreferrer"
           style={{ fontSize: '11px', color: 'var(--purple-bright)', display: 'block', textAlign: 'center', marginTop: '16px' }}>
-          View transaction on Basescan ↗
+          View transaction ↗
         </a>
       </div>
     )
   }
 
   // ============ STEPS ============
+  const stepLabels = ['Type', 'Document', 'Parties', 'Review']
+
   return (
     <div>
-      {step === 1 && (
-        <div className="card">
-          <p className="section-title">What type of agreement?</p>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '10px', marginBottom: '16px' }}>
-            {AGREEMENT_TYPES.map(type => (
-              <button
-                key={type.id}
-                onClick={() => setAgreementType(type.id)}
-                style={{
-                  padding: '16px', borderRadius: '12px', cursor: 'pointer', textAlign: 'left',
-                  fontSize: '13px', fontWeight: '500', transition: 'all 0.2s',
-                  border: `1px solid ${agreementType === type.id ? 'var(--purple)' : 'var(--border)'}`,
-                  background: agreementType === type.id ? 'var(--purple-dim)' : 'transparent',
-                  color: agreementType === type.id ? 'var(--purple-bright)' : 'var(--text-muted)',
-                }}
-              >
-                <div style={{ fontSize: '24px', marginBottom: '6px' }}>{type.icon}</div>
-                {type.label}
-              </button>
-            ))}
-          </div>
-          <button className="btn btn-primary" style={{ width: '100%' }} onClick={() => setStep(2)} disabled={!agreementType}>
-            Next →
-          </button>
+      {renewId && (
+        <div className="tx-status pending" style={{ marginBottom: '16px' }}>
+          <span>🔁</span><span style={{ fontSize: '12px' }}>Renewing an existing agreement — details have been pre-filled.</span>
         </div>
       )}
 
+      <div style={{ display: 'flex', gap: '6px', marginBottom: '16px', flexWrap: 'wrap' }}>
+        {stepLabels.map((label, i) => (
+          <span key={label} className={`badge ${step === i + 1 ? 'badge-purple' : ''}`}
+            style={{ opacity: step >= i + 1 ? 1 : 0.4, border: '1px solid var(--border)' }}>
+            {i + 1}. {label}
+          </span>
+        ))}
+      </div>
+
+      {/* STEP 1 — TYPE */}
+      {step === 1 && (
+        <div className="card">
+          <p className="section-title">What type of agreement?</p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '10px', marginBottom: '16px' }}>
+            {AGREEMENT_TYPES.map(t => (
+              <button key={t.id} onClick={() => setAgreementType(t.id)}
+                style={{
+                  padding: '14px', borderRadius: '12px', cursor: 'pointer', textAlign: 'left', fontSize: '13px', fontWeight: '500',
+                  border: `1px solid ${agreementType === t.id ? 'var(--purple)' : 'var(--border)'}`,
+                  background: agreementType === t.id ? 'var(--purple-dim)' : 'transparent',
+                  color: agreementType === t.id ? 'var(--purple-bright)' : 'var(--text-muted)',
+                }}>
+                <div style={{ fontSize: '22px', marginBottom: '6px' }}>{t.icon}</div>{t.label}
+              </button>
+            ))}
+          </div>
+          <button className="btn btn-primary" style={{ width: '100%' }} onClick={() => setStep(2)} disabled={!agreementType}>Next →</button>
+        </div>
+      )}
+
+      {/* STEP 2 — DOCUMENT */}
       {step === 2 && (
         <div className="card">
-          <p className="section-title">Upload Agreement Document</p>
+          <p className="section-title">Document</p>
 
-          <div style={{ marginBottom: '16px' }}>
-            <label className="label">Agreement Title</label>
-            <input className="input" placeholder="e.g. Rental Agreement - 2BHK Koramangala"
-              value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
-          </div>
+          <label className="label">Title</label>
+          <input className="input" style={{ marginBottom: '12px' }} placeholder="e.g. Rental Agreement — 2BHK Koramangala"
+            value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
 
-          <div style={{ marginBottom: '16px' }}>
-            <label className="label">Description (optional)</label>
-            <input className="input" placeholder="Brief description of this agreement"
-              value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
-          </div>
+          <label className="label">Description (optional)</label>
+          <input className="input" style={{ marginBottom: '16px' }} placeholder="Short description"
+            value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
 
-          <div className={`upload-area ${uploadSuccess ? 'success' : ''}`}
-            onClick={() => document.getElementById('agreementFile').click()} style={{ marginBottom: '16px' }}>
-            <input type="file" accept=".pdf,.txt,.doc,.docx" onChange={handleFileUpload}
-              style={{ display: 'none' }} id="agreementFile" />
+          <div className={`upload-area ${uploaded ? 'success' : ''}`} style={{ marginBottom: '12px' }}
+            onClick={() => !uploading && document.getElementById('agreementFile').click()}>
+            <input type="file" id="agreementFile" accept=".pdf,.txt,.docx" style={{ display: 'none' }} onChange={handleFileUpload} />
             {uploading ? (
-              <p className="pulse" style={{ fontSize: '14px', color: 'var(--text-muted)' }}>⏳ Uploading to IPFS...</p>
-            ) : uploadSuccess ? (
+              <p className="pulse" style={{ fontSize: '14px', color: 'var(--text-muted)' }}>🔐 Encrypting & uploading...</p>
+            ) : uploaded ? (
               <div>
                 <p style={{ fontSize: '14px', color: 'var(--green)', fontWeight: '600' }}>✅ {file?.name}</p>
-                <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px', fontFamily: 'monospace' }}>
-                  CID: {uploadedCID.slice(0, 24)}...
-                </p>
+                <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>Encrypted — only the parties can open it</p>
               </div>
             ) : (
               <div>
-                <p style={{ fontSize: '32px' }}>📄</p>
-                <p style={{ fontSize: '14px', color: 'var(--text-dim)' }}>Click to upload document</p>
-                <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>PDF, TXT, DOC supported</p>
+                <p style={{ fontSize: '30px' }}>📄</p>
+                <p style={{ fontSize: '14px', color: 'var(--text-dim)' }}>Click to upload the agreement</p>
+                <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>PDF, DOCX or TXT · encrypted before upload</p>
               </div>
             )}
           </div>
 
-          {uploadSuccess && (
+          {uploaded && (
             <>
-              <button className="btn btn-outline" style={{ width: '100%', marginBottom: '12px' }}
-                onClick={handleSummarize} disabled={summarizing}>
-                {summarizing ? <span className="pulse">🤖 AI analyzing...</span> : '🤖 Summarize with AI'}
+              <button className="btn btn-outline" style={{ width: '100%', marginBottom: '12px' }} onClick={handleSummarize} disabled={summarizing}>
+                {summarizing ? <span className="pulse">🤖 Reading the document...</span> : '🤖 Summarize with AI'}
               </button>
               {aiSummary && (
                 <div className="card card-glow" style={{ marginBottom: '12px' }}>
-                  <p style={{ fontSize: '13px', color: 'var(--text-dim)', lineHeight: '1.6', marginBottom: '8px' }}>
-                    {aiSummary.summary}
-                  </p>
+                  <p style={{ fontSize: '13px', color: 'var(--text-dim)', lineHeight: '1.6', marginBottom: '8px' }}>{aiSummary.summary}</p>
                   <span className={`badge ${aiSummary.risk_level === 'High' ? 'badge-red' : aiSummary.risk_level === 'Medium' ? 'badge-amber' : 'badge-green'}`}>
                     Risk: {aiSummary.risk_level}
                   </span>
@@ -346,151 +367,127 @@ function CreateAgreement() {
             </>
           )}
 
+          {errorBox}
           <div style={{ display: 'flex', gap: '8px' }}>
-            <button className="btn btn-outline" onClick={() => setStep(1)} style={{ flex: 1 }}>← Back</button>
-            <button className="btn btn-primary" style={{ flex: 2 }} onClick={() => setStep(3)}
-              disabled={!uploadSuccess || !form.title}>Next →</button>
+            <button className="btn btn-outline" style={{ flex: 1 }} onClick={() => setStep(1)}>← Back</button>
+            <button className="btn btn-primary" style={{ flex: 2 }} onClick={() => { setError(null); setStep(3) }}
+              disabled={!uploaded || !form.title.trim()}>Next →</button>
           </div>
         </div>
       )}
 
+      {/* STEP 3 — PARTIES */}
       {step === 3 && (
         <div className="card">
-          <p className="section-title">Who needs to sign?</p>
+          <p className="section-title">Who signs this agreement?</p>
 
-          {/* Mode switch */}
-          <div style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
-            {[
-              { id: 'invite', label: '🔗 Send invite link', hint: 'Recommended — no wallet address needed' },
-              { id: 'wallet', label: '👛 I know their wallet', hint: 'Registered business or wallet address' },
-            ].map(m => (
-              <button key={m.id} onClick={() => setPartyMode(m.id)}
-                style={{
-                  flex: 1, padding: '12px', borderRadius: '10px', cursor: 'pointer', textAlign: 'left',
-                  border: `1px solid ${partyMode === m.id ? 'var(--purple)' : 'var(--border)'}`,
-                  background: partyMode === m.id ? 'var(--purple-dim)' : 'transparent',
-                  color: partyMode === m.id ? 'var(--purple-bright)' : 'var(--text-muted)',
-                }}>
-                <div style={{ fontSize: '13px', fontWeight: '600' }}>{m.label}</div>
-                <div style={{ fontSize: '11px', marginTop: '4px', opacity: 0.8 }}>{m.hint}</div>
-              </button>
-            ))}
+          <div style={{ padding: '12px', borderRadius: '10px', background: 'var(--purple-dim)', marginBottom: '14px' }}>
+            <p style={{ fontSize: '11px', color: 'var(--text-muted)' }}>PARTY 1 · YOU</p>
+            {hasBusiness ? (
+              <p style={{ fontSize: '13px', fontWeight: '600', marginTop: '4px' }}>{myBusiness.name}</p>
+            ) : (
+              <input className="input" style={{ marginTop: '6px' }} placeholder="Your full name"
+                value={form.creatorName} onChange={e => setForm(f => ({ ...f, creatorName: e.target.value }))} />
+            )}
           </div>
 
-          {partyMode === 'invite' ? (
-            <div style={{ marginBottom: '16px' }}>
-              <label className="label">Their name</label>
-              <input className="input" placeholder="e.g. Ram Kumar" value={form.partyBName}
-                onChange={e => setForm(f => ({ ...f, partyBName: e.target.value }))} />
-              <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '6px' }}>
-                You'll get a link to send them on WhatsApp or email. They sign in with Google and sign — no crypto needed.
-              </p>
-            </div>
-          ) : (
-            <>
-              <div style={{ marginBottom: '16px' }}>
-                <label className="label">Search by business slug</label>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <input className="input" placeholder="e.g. nexatech2" value={searchSlug}
-                    onChange={e => setSearchSlug(e.target.value.toLowerCase())} style={{ flex: 1 }} />
-                  <button className="btn btn-outline" onClick={handleSearchBusiness} disabled={searching}>
-                    {searching ? '...' : 'Search'}
-                  </button>
-                </div>
+          {parties.map((p, i) => (
+            <div key={i} style={{ padding: '12px', borderRadius: '10px', border: '1px solid var(--border)', marginBottom: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                <p style={{ fontSize: '11px', color: 'var(--text-muted)' }}>PARTY {i + 2}</p>
+                {parties.length > 1 && (
+                  <button className="btn btn-outline" style={{ padding: '2px 10px', fontSize: '11px' }} onClick={() => removeParty(i)}>Remove</button>
+                )}
               </div>
 
-              {foundBusiness && (
-                <div className="tx-status success" style={{ marginBottom: '16px' }}>
-                  <span>✅</span><span>Found: {foundBusiness.name}</span>
-                </div>
+              <input className="input" style={{ marginBottom: '8px' }} placeholder="Full name (e.g. Ram Kumar)"
+                value={p.name} onChange={e => updateParty(i, { name: e.target.value })} />
+
+              <div style={{ display: 'flex', gap: '6px', marginBottom: p.mode === 'wallet' ? '8px' : 0 }}>
+                {[{ id: 'invite', label: '🔗 Invite link' }, { id: 'wallet', label: '👛 Wallet / business' }].map(m => (
+                  <button key={m.id} onClick={() => updateParty(i, { mode: m.id })}
+                    style={{
+                      flex: 1, padding: '8px', borderRadius: '8px', cursor: 'pointer', fontSize: '12px',
+                      border: `1px solid ${p.mode === m.id ? 'var(--purple)' : 'var(--border)'}`,
+                      background: p.mode === m.id ? 'var(--purple-dim)' : 'transparent',
+                      color: p.mode === m.id ? 'var(--purple-bright)' : 'var(--text-muted)',
+                    }}>{m.label}</button>
+                ))}
+              </div>
+
+              {p.mode === 'wallet' && (
+                <>
+                  <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
+                    <input className="input" style={{ flex: 1 }} placeholder="Business slug, e.g. nexatech"
+                      value={p.slug} onChange={e => updateParty(i, { slug: e.target.value.toLowerCase(), found: null })} />
+                    <button className="btn btn-outline" onClick={() => findBusiness(i)}>Find</button>
+                  </div>
+                  {p.found && <p style={{ fontSize: '11px', color: 'var(--green)', marginBottom: '6px' }}>✅ Found: {p.found.name}</p>}
+                  {p.found === false && <p style={{ fontSize: '11px', color: 'var(--red)', marginBottom: '6px' }}>No business with that slug.</p>}
+                  <input className="input" placeholder="or wallet address 0x..."
+                    value={p.wallet} onChange={e => updateParty(i, { wallet: e.target.value, found: null })} />
+                </>
               )}
-
-              <div style={{ marginBottom: '12px' }}>
-                <label className="label">Wallet Address</label>
-                <input className="input" placeholder="0x..." value={form.partyBAddress}
-                  onChange={e => setForm(f => ({ ...f, partyBAddress: e.target.value }))} />
-              </div>
-
-              <div style={{ marginBottom: '16px' }}>
-                <label className="label">Name</label>
-                <input className="input" placeholder="e.g. John Doe" value={form.partyBName}
-                  onChange={e => setForm(f => ({ ...f, partyBName: e.target.value }))} />
-              </div>
-            </>
-          )}
-
-          <div style={{ marginBottom: '16px' }}>
-            <label className="label">Agreement End Date</label>
-            <input className="input" type="date" value={form.endDate}
-              min={new Date(Date.now() + 86400000).toISOString().split('T')[0]}
-              onChange={e => setForm(f => ({ ...f, endDate: e.target.value }))} />
-          </div>
-
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button className="btn btn-outline" onClick={() => setStep(2)} style={{ flex: 1 }}>← Back</button>
-            <button className="btn btn-primary" style={{ flex: 2 }} onClick={() => setStep(4)}
-              disabled={
-                !form.endDate ||
-                (partyMode === 'invite' ? !form.partyBName.trim() : !form.partyBAddress.trim())
-              }>
-              Next →
-            </button>
-          </div>
-        </div>
-      )}
-
-      {step === 4 && (
-        <div className="card">
-          <p className="section-title">Review & Create</p>
-
-          {[
-            { label: 'Type', value: AGREEMENT_TYPES.find(t => t.id === agreementType)?.label },
-            { label: 'Title', value: form.title },
-            { label: 'Document', value: `${uploadedCID.slice(0, 16)}... (IPFS)` },
-            { label: 'Counterparty', value: form.partyBName || form.partyBAddress },
-            { label: 'How they join', value: partyMode === 'invite' ? 'Invite link' : 'Wallet address' },
-            { label: 'Expires', value: form.endDate },
-            { label: 'Gas fee', value: 'Free — sponsored by LexChain' },
-          ].map(({ label, value }) => (
-            <div key={label} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px' }}>
-              <span style={{ fontSize: '13px', color: 'var(--text-muted)' }}>{label}</span>
-              <span style={{ fontSize: '13px', color: 'var(--text-dim)', maxWidth: '220px', textAlign: 'right' }}>{value}</span>
             </div>
           ))}
 
-          <div className="divider" />
+          {parties.length < MAX_PARTIES - 1 && (
+            <button className="btn btn-outline" style={{ width: '100%', marginBottom: '14px' }} onClick={addParty}>
+              + Add another party ({parties.length + 1}/{MAX_PARTIES})
+            </button>
+          )}
+
+          {errorBox}
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button className="btn btn-outline" style={{ flex: 1 }} onClick={() => setStep(2)}>← Back</button>
+            <button className="btn btn-primary" style={{ flex: 2 }}
+              onClick={() => { const e = partiesError(); setError(e); if (!e) setStep(4) }}>Next →</button>
+          </div>
+        </div>
+      )}
+
+      {/* STEP 4 — REVIEW */}
+      {step === 4 && (
+        <div className="card">
+          <p className="section-title">Review & create</p>
+
+          {[
+            { label: 'Type', value: typeLabel(agreementType) },
+            { label: 'Title', value: form.title },
+            { label: 'Document', value: `${file?.name} (encrypted)` },
+            { label: 'Parties', value: `${parties.length + 1} — you + ${parties.map(p => p.name).join(', ')}` },
+            { label: 'Gas fee', value: 'Free — sponsored by LexChain' },
+          ].map(({ label, value }) => (
+            <div key={label} style={{ display: 'flex', justifyContent: 'space-between', gap: '12px', marginBottom: '10px' }}>
+              <span style={{ fontSize: '13px', color: 'var(--text-muted)' }}>{label}</span>
+              <span style={{ fontSize: '13px', color: 'var(--text-dim)', textAlign: 'right' }}>{value}</span>
+            </div>
+          ))}
+
+          <label className="label" style={{ marginTop: '6px' }}>End date</label>
+          <input className="input" type="date" style={{ marginBottom: '14px' }} value={form.endDate}
+            min={new Date(Date.now() + 86400000).toISOString().split('T')[0]}
+            onChange={e => setForm(f => ({ ...f, endDate: e.target.value }))} />
 
           <label style={{
-            display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer',
-            padding: '12px', borderRadius: '10px', marginBottom: '16px',
+            display: 'flex', gap: '10px', alignItems: 'flex-start', cursor: 'pointer', padding: '12px', borderRadius: '10px', marginBottom: '14px',
             border: `1px solid ${signNow ? 'rgba(139,92,246,0.4)' : 'var(--border)'}`,
             background: signNow ? 'var(--purple-dim)' : 'transparent',
           }}>
-            <input type="checkbox" checked={signNow} onChange={e => setSignNow(e.target.checked)}
-              style={{ marginTop: '3px', accentColor: '#8b5cf6' }} />
+            <input type="checkbox" checked={signNow} onChange={e => setSignNow(e.target.checked)} style={{ marginTop: '3px', accentColor: '#8b5cf6' }} />
             <span>
-              <span style={{ fontSize: '13px', fontWeight: '600', display: 'block' }}>Sign now as Party A</span>
-              <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                Uncheck to create it as a draft for review — you can sign later from the agreement page.
-              </span>
+              <span style={{ fontSize: '13px', fontWeight: '600', display: 'block' }}>Sign now</span>
+              <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Uncheck to send it as a draft and sign later.</span>
             </span>
           </label>
 
-          {error && (
-            <div className="tx-status error" style={{ marginBottom: '12px' }}>
-              <span>❌</span>
-              <span style={{ fontSize: '12px', wordBreak: 'break-word' }}>{error}</span>
-            </div>
-          )}
-
+          {errorBox}
           <div style={{ display: 'flex', gap: '8px' }}>
-            <button className="btn btn-outline" onClick={() => setStep(3)} style={{ flex: 1 }} disabled={isPending}>← Back</button>
-            <button className="btn btn-primary" style={{ flex: 2 }} onClick={handleCreate} disabled={isPending || !ready}>
-              {!ready
-                ? <span className="pulse">⏳ Preparing wallet...</span>
-                : isPending
-                  ? <span className="pulse">⏳ Creating on blockchain...</span>
-                  : signNow ? '⚡ Create & Sign' : '⚡ Create Agreement'}
+            <button className="btn btn-outline" style={{ flex: 1 }} onClick={() => setStep(3)} disabled={isPending}>← Back</button>
+            <button className="btn btn-primary" style={{ flex: 2 }} onClick={handleCreate} disabled={isPending || !ready || !form.endDate}>
+              {!ready ? <span className="pulse">⏳ Preparing wallet...</span>
+                : isPending ? <span className="pulse">⏳ Creating...</span>
+                : signNow ? '⚡ Create & Sign' : '⚡ Create Agreement'}
             </button>
           </div>
         </div>
