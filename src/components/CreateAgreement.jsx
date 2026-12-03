@@ -4,8 +4,8 @@ import { useReadContract } from 'wagmi'
 import { encodeFunctionData, parseEventLogs, isAddress, zeroAddress } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { LEXCHAIN_ADDRESS, LEXCHAIN_ABI, MAX_PARTIES, EXPLORER_URL } from '../contracts/config'
-import { uploadToPinata, generateContentHash } from '../pinata'
-import { encryptFile } from '../docCrypto'
+import { prepareDocument } from '../docUpload'
+import { MAX_UPLOAD_MB } from '../pinata'
 import { extractText } from '../extractText'
 import { summarizeTandC } from '../groq'
 import { useLexWallet, publicClient } from '../useLexWallet'
@@ -33,6 +33,7 @@ function CreateAgreement() {
 
   const [file, setFile] = useState(null)
   const [uploading, setUploading] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState(0)
   const [uploaded, setUploaded] = useState(null) // { cid, hash }
   const [summarizing, setSummarizing] = useState(false)
   const [aiSummary, setAiSummary] = useState(null)
@@ -85,14 +86,12 @@ function CreateAgreement() {
     if (!selected) return
     setFile(selected)
     setUploading(true)
+    setUploadProgress(0)
     setUploaded(null)
     setAiSummary(null)
     setError(null)
     try {
-      const hash = await generateContentHash(selected)          // fingerprint of the ORIGINAL file
-      const encrypted = await encryptFile(selected)              // only ciphertext leaves the browser
-      const { cid } = await uploadToPinata(encrypted)
-      setUploaded({ cid, hash })
+      setUploaded(await prepareDocument(selected, setUploadProgress))
     } catch (err) {
       setError('Upload failed: ' + friendlyError(err))
       setFile(null)
@@ -327,7 +326,9 @@ function CreateAgreement() {
           <label className="label">Title</label>
           <input className="input" style={{ marginBottom: '12px' }} placeholder="e.g. Rental Agreement — 2BHK Koramangala"
             value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
-
+          <p style={{ fontSize: '11px', color: 'var(--amber)', marginTop: '-6px', marginBottom: '12px' }}>
+            ⚠️ Title, description and party names are public on the blockchain — keep personal details (phone, address, amounts) inside the document instead.
+          </p>
           <label className="label">Description (optional)</label>
           <input className="input" style={{ marginBottom: '16px' }} placeholder="Short description"
             value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
@@ -336,7 +337,14 @@ function CreateAgreement() {
             onClick={() => !uploading && document.getElementById('agreementFile').click()}>
             <input type="file" id="agreementFile" accept=".pdf,.txt,.docx" style={{ display: 'none' }} onChange={handleFileUpload} />
             {uploading ? (
-              <p className="pulse" style={{ fontSize: '14px', color: 'var(--text-muted)' }}>🔐 Encrypting & uploading...</p>
+              <div>
+                <p style={{ fontSize: '14px', color: 'var(--text-muted)', marginBottom: '8px' }}>
+                  🔐 Encrypting & uploading... {uploadProgress}%
+                </p>
+                <div style={{ height: '6px', borderRadius: '3px', background: 'var(--border)', overflow: 'hidden' }}>
+                  <div style={{ width: `${uploadProgress}%`, height: '100%', background: 'var(--purple)', transition: 'width 0.2s' }} />
+                </div>
+              </div>
             ) : uploaded ? (
               <div>
                 <p style={{ fontSize: '14px', color: 'var(--green)', fontWeight: '600' }}>✅ {file?.name}</p>
@@ -346,7 +354,7 @@ function CreateAgreement() {
               <div>
                 <p style={{ fontSize: '30px' }}>📄</p>
                 <p style={{ fontSize: '14px', color: 'var(--text-dim)' }}>Click to upload the agreement</p>
-                <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>PDF, DOCX or TXT · encrypted before upload</p>
+                <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>PDF, DOCX or TXT · max {MAX_UPLOAD_MB} MB · encrypted before upload</p>
               </div>
             )}
           </div>

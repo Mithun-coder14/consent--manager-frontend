@@ -1,11 +1,13 @@
 import { useState } from 'react'
 import { usePrivy } from '@privy-io/react-auth'
-import { Routes, Route, useNavigate, useLocation } from 'react-router-dom'
+import { Routes, Route, useNavigate, useLocation, Link } from 'react-router-dom'
 import RegisterBusiness from './components/RegisterBusiness'
 import CreateAgreement from './components/CreateAgreement'
 import AgreementsList from './components/AgreementsList'
 import AgreementView from './components/AgreementView'
+import { TermsPage, PrivacyPage } from './components/LegalPages'
 import { useLexWallet } from './useLexWallet'
+import { NETWORK } from './contracts/config'
 import './index.css'
 
 function Header() {
@@ -25,31 +27,31 @@ function Header() {
 
   return (
     <div className="header">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
-        <div style={{ cursor: 'pointer' }} onClick={() => navigate('/')}>
-          <h1>⚡ LexChain</h1>
-          <p>Agreements on Blockchain — If anyone changes, everyone knows.</p>
+      <div className="header-inner">
+        <div style={{ cursor: 'pointer', minWidth: 0 }} onClick={() => navigate('/')}>
+          <h1>
+            ⚡ LexChain{' '}
+            {NETWORK === 'sepolia' && (
+              <span className="badge badge-amber" style={{ fontSize: '10px', verticalAlign: 'middle' }}>TESTNET</span>
+            )}
+          </h1>
+          <p className="header-tagline">Agreements on Blockchain — If anyone changes, everyone knows.</p>
         </div>
         {authenticated ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <div style={{ textAlign: 'right' }}>
+          <div className="header-user">
+            <div style={{ textAlign: 'right', minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', justifyContent: 'flex-end' }}>
                 <span className="glow-dot"></span>
-                <span style={{ fontSize: '12px', color: 'var(--text-dim)' }}>{displayName}</span>
+                <span className="header-email">{displayName}</span>
               </div>
               {address && (
-                <span
-                  onClick={copyAddress}
-                  title="Click to copy"
-                  style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'monospace', cursor: 'pointer' }}
-                >
+                <span onClick={copyAddress} title="Click to copy"
+                  style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'monospace', cursor: 'pointer' }}>
                   {copied ? 'Copied!' : `${address.slice(0, 8)}...${address.slice(-6)}`}
                 </span>
               )}
             </div>
-            <button className="btn btn-danger" style={{ padding: '6px 12px', fontSize: '12px' }} onClick={logout}>
-              Sign out
-            </button>
+            <button className="btn btn-danger" style={{ padding: '6px 12px', fontSize: '12px' }} onClick={logout}>Sign out</button>
           </div>
         ) : (
           <button className="btn btn-primary" onClick={login}>Get Started</button>
@@ -59,25 +61,33 @@ function Header() {
   )
 }
 
+function Footer() {
+  return (
+    <div className="footer">
+      <Link to="/terms">Terms</Link>
+      <span>·</span>
+      <Link to="/privacy">Privacy</Link>
+      <span>·</span>
+      <span>Records secured on Base</span>
+    </div>
+  )
+}
+
 function Welcome() {
   const { login } = usePrivy()
   return (
     <div className="empty-state">
       <div className="icon">⚡</div>
-      <p style={{ fontSize: '22px', fontWeight: '700', color: 'var(--text)', marginBottom: '8px' }}>
-        Welcome to LexChain
-      </p>
-      <p style={{ marginBottom: '8px', color: 'var(--text-dim)' }}>
-        Agreements on Blockchain — If anyone changes, everyone knows.
-      </p>
+      <p style={{ fontSize: '22px', fontWeight: '700', color: 'var(--text)', marginBottom: '8px' }}>Welcome to LexChain</p>
+      <p style={{ marginBottom: '8px', color: 'var(--text-dim)' }}>Agreements on Blockchain — If anyone changes, everyone knows.</p>
       <p style={{ marginBottom: '24px', fontSize: '13px', color: 'var(--text-muted)' }}>
-        Rental agreements · Employment contracts · NDAs · T&Cs · Insurance policies
+        Rental agreements · Employment contracts · NDAs · T&Cs · Partnerships
       </p>
       <button className="btn btn-primary" style={{ padding: '12px 32px', fontSize: '15px' }} onClick={login}>
         Get Started — it's free
       </button>
       <p style={{ marginTop: '16px', fontSize: '12px', color: 'var(--text-muted)' }}>
-        Sign in with Google, email or wallet · No crypto needed · Running on Base
+        Sign in with Google or email · No crypto needed
       </p>
     </div>
   )
@@ -90,11 +100,9 @@ function SignInForAgreement() {
       <p style={{ fontSize: '32px', marginBottom: '16px' }}>📄</p>
       <p style={{ fontSize: '18px', fontWeight: '700', marginBottom: '8px' }}>You've been sent an agreement</p>
       <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '24px' }}>
-        Sign in to review and sign it. No crypto or fees needed.
+        Sign in to review it. No crypto or fees needed.
       </p>
-      <button className="btn btn-primary" style={{ width: '100%' }} onClick={login}>
-        Sign in to Continue
-      </button>
+      <button className="btn btn-primary" style={{ width: '100%' }} onClick={login}>Sign in to continue</button>
     </div>
   )
 }
@@ -104,45 +112,39 @@ function App() {
   const navigate = useNavigate()
   const location = useLocation()
 
-  const isAgreementPage = location.pathname.startsWith('/agreement/')
+  const path = location.pathname
+  const isAgreementPage = path.startsWith('/agreement/')
+  const isLegalPage = path === '/terms' || path === '/privacy'
 
   const activeTab =
-    location.pathname.startsWith('/create') ? 'create'
-    : location.pathname.startsWith('/business') ? 'business'
-    : location.pathname === '/' ? 'agreements'
+    path.startsWith('/create') ? 'create'
+    : path.startsWith('/business') ? 'business'
+    : path === '/' ? 'agreements'
     : ''
 
   if (!ready) {
-    return (
-      <div className="empty-state" style={{ paddingTop: '120px' }}>
-        <p className="pulse">Loading LexChain...</p>
-      </div>
-    )
+    return <div className="empty-state" style={{ paddingTop: '120px' }}><p className="pulse">Loading LexChain...</p></div>
   }
 
   return (
-    <div>
+    <div className="app-shell">
       <Header />
-      <p style={{ color: 'red', padding: '8px 24px', fontFamily: 'monospace' }}>
-        
-      </p>
 
-      {authenticated && !isAgreementPage && (
+      {authenticated && !isAgreementPage && !isLegalPage && (
         <div className="tabs">
-          <button className={`tab ${activeTab === 'agreements' ? 'active' : ''}`} onClick={() => navigate('/')}>
-            My Agreements
-          </button>
-          <button className={`tab ${activeTab === 'create' ? 'active' : ''}`} onClick={() => navigate('/create')}>
-            + Create
-          </button>
-          <button className={`tab ${activeTab === 'business' ? 'active' : ''}`} onClick={() => navigate('/business')}>
-            Business Profile
-          </button>
+          <button className={`tab ${activeTab === 'agreements' ? 'active' : ''}`} onClick={() => navigate('/')}>My Agreements</button>
+          <button className={`tab ${activeTab === 'create' ? 'active' : ''}`} onClick={() => navigate('/create')}>+ Create</button>
+          <button className={`tab ${activeTab === 'business' ? 'active' : ''}`} onClick={() => navigate('/business')}>Business</button>
         </div>
       )}
 
       <div className="content">
-        {!authenticated ? (
+        {isLegalPage ? (
+          <Routes>
+            <Route path="/terms" element={<TermsPage />} />
+            <Route path="/privacy" element={<PrivacyPage />} />
+          </Routes>
+        ) : !authenticated ? (
           isAgreementPage ? <SignInForAgreement /> : <Welcome />
         ) : (
           <Routes>
@@ -154,6 +156,8 @@ function App() {
           </Routes>
         )}
       </div>
+
+      <Footer />
     </div>
   )
 }

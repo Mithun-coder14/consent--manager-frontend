@@ -6,13 +6,21 @@ export async function requireUser(req, res) {
   const header = req.headers.authorization || ''
   const token = header.startsWith('Bearer ') ? header.slice(7) : null
 
+  console.log(
+    'Auth header present:', !!token,
+    '| app id set:', !!process.env.PRIVY_APP_ID,
+    '| secret set:', !!process.env.PRIVY_APP_SECRET
+  )
+
   if (!token) {
     res.status(401).json({ error: 'Please sign in to continue.' })
     return null
   }
+
   try {
     return await privy.verifyAuthToken(token)
-  } catch {
+  } catch (err) {
+    console.error('Token verification failed:', err?.message || err)
     res.status(401).json({ error: 'Your session has expired. Please sign in again.' })
     return null
   }

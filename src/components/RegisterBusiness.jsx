@@ -1,65 +1,101 @@
 import { useState } from 'react'
+import { useReadContract } from 'wagmi'
 import { encodeFunctionData } from 'viem'
-import { AGREEMENT_REGISTRY_ADDRESS, AGREEMENT_REGISTRY_ABI } from '../contracts/config'
-import { useLexWallet } from '../useLexWallet'
-import { friendlyError } from '../lexchain'
-import { EXPLORER_URL } from '../contracts/config'
+import { LEXCHAIN_ADDRESS, LEXCHAIN_ABI, EXPLORER_URL } from '../contracts/config'
+import { useLexWallet, publicClient } from '../useLexWallet'
+import { friendlyError, formatDate } from '../lexchain'
+
 function RegisterBusiness() {
   const { address, sendTx, ready } = useLexWallet()
-  const [form, setForm] = useState({ name: '', slug: '', logo: '' })
-  const [isPending, setIsPending] = useState(false)
-  const [isSuccess, setIsSuccess] = useState(false)
-  const [txHash, setTxHash] = useState('')
-  const [error, setError] = useState(null)
+  const { data: business, refetch, isLoading } = useReadContract({
+    address: LEXCHAIN_ADDRESS,
+    abi: LEXCHAIN_ABI,
+    functionName: 'getBusiness',
+    args: [address],
+    query: { enabled: !!address },
+  })
 
-  const handleSlugChange = (e) => {
-    const val = e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '')
-    setForm(f => ({ ...f, slug: val }))
+  const [form, setForm] = useState({ name: '', slug: '' })
+  const [slugStatus, setSlugStatus] = useState(null) // 'checking' | 'free' | 'taken'
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [txHash, setTxHash] = useState('')
+  const [copied, setCopied] = useState(false)
+
+  const registered = business && Number(business.registeredAt) > 0
+
+  const checkSlug = async (slug) => {
+    if (!slug) return setSlugStatus(null)
+    setSlugStatus('checking')
+    try {
+      await publicClient.readContract({
+        address: LEXCHAIN_ADDRESS, abi: LEXCHAIN_ABI, functionName: 'getBusinessBySlug', args: [slug],
+      })
+      setSlugStatus('taken')
+    } catch {
+      setSlugStatus('free')
+    }
   }
 
-  const handleRegister = async () => {
+  const register = async () => {
     setError(null)
-    if (!form.name || !form.slug) {
-      setError('Please fill in name and slug')
-      return
-    }
-
-    setIsPending(true)
+    if (!form.name.trim() || !form.slug) return setError('Please fill in the name and handle.')
+    if (slugStatus === 'taken') return setError('That handle is taken — try another one.')
+    setBusy(true)
     try {
       const data = encodeFunctionData({
-        abi: AGREEMENT_REGISTRY_ABI,
+        abi: LEXCHAIN_ABI,
         functionName: 'registerBusiness',
-        args: [form.name, form.slug, form.logo || ''],
+        args: [form.name.trim(), form.slug, ''],
       })
-      const {hash} = await sendTx({ to: AGREEMENT_REGISTRY_ADDRESS, data })
+      const { hash } = await sendTx({ to: LEXCHAIN_ADDRESS, data })
       setTxHash(hash)
-      setIsSuccess(true)
+      await refetch()
     } catch (err) {
-      console.error('Register error:', err)
-       setError(friendlyError(err))
+      setError(friendlyError(err))
     } finally {
-      setIsPending(false)
+      setBusy(false)
     }
   }
 
-  if (isSuccess) {
+  if (!ready || isLoading) {
+    return <div className="empty-state"><p className="pulse">Loading profile...</p></div>
+  }
+
+  if (registered) {
     return (
-      <div className="card card-glow" style={{ textAlign: 'center', padding: '40px' }}>
-        <p style={{ fontSize: '48px', marginBottom: '16px' }}>🎉</p>
-        <p style={{ fontSize: '18px', fontWeight: '700', marginBottom: '8px' }}>
-          Business Registered!
+      <div className="card card-glow">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px', flexWrap: 'wrap' }}>
+          <div style={{
+            width: '48px', height: '48px', borderRadius: '12px', background: 'var(--purple-dim)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '24px',
+          }}>🏢</div>
+          <div style={{ minWidth: 0 }}>
+            <p style={{ fontWeight: '700', fontSize: '16px' }}>{business.name}</p>
+            <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Registered {formatDate(business.registeredAt)}</p>
+          </div>
+          <span className="badge badge-green" style={{ marginLeft: 'auto' }}>✓ Verified on-chain</span>
+        </div>
+
+        <p style={{ fontSize: '13px', color: 'var(--text-dim)', marginBottom: '8px' }}>
+          Others can add you to an agreement by searching for:
         </p>
-        <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '12px' }}>
-          Users can now find you as <strong>{form.slug}</strong>
+        <div style={{ display: 'flex', gap: '8px', marginBottom: '14px' }}>
+          <input className="input" readOnly value={business.slug} style={{ fontFamily: 'monospace' }} />
+          <button className="btn btn-outline" onClick={() => {
+            navigator.clipboard.writeText(business.slug); setCopied(true); setTimeout(() => setCopied(false), 1500)
+          }}>{copied ? 'Copied!' : 'Copy'}</button>
+        </div>
+
+        <p style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+          Agreements you create will show <strong>{business.name}</strong> as the party name.
         </p>
-        <a
-          href={`${EXPLORER_URL}/tx/${txHash}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{ fontSize: '12px', color: 'var(--purple-bright)' }}
-        >
-          View transaction on Basescan ↗
-        </a>
+        {txHash && (
+          <a href={`${EXPLORER_URL}/tx/${txHash}`} target="_blank" rel="noopener noreferrer"
+            style={{ fontSize: '11px', color: 'var(--purple-bright)', display: 'block', marginTop: '10px' }}>
+            View registration transaction ↗
+          </a>
+        )}
       </div>
     )
   }
@@ -68,57 +104,46 @@ function RegisterBusiness() {
     <div className="card">
       <p className="section-title">Register your business</p>
       <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '16px' }}>
-        Register once — users can find you by name instead of wallet address.
+        Optional. Once registered, people can add you to agreements by name instead of a wallet address,
+        and your business name appears on every agreement you create.
       </p>
 
-      <div style={{ marginBottom: '12px' }}>
-        <label className="label">Business Name</label>
-        <input
-          className="input"
-          placeholder="e.g. NexaTech Solutions"
-          value={form.name}
-          onChange={e => setForm(f => ({ ...f, name: e.target.value }))}
-        />
-      </div>
+      <label className="label">Business name</label>
+      <input className="input" style={{ marginBottom: '12px' }} placeholder="e.g. NexaTech Solutions"
+        value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} />
 
-      <div style={{ marginBottom: '20px' }}>
-        <label className="label">Unique Slug (your URL)</label>
-        <input
-          className="input"
-          placeholder="e.g. nexatech2"
-          value={form.slug}
-          onChange={handleSlugChange}
-        />
-        <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
-          Lowercase letters, numbers and hyphens only
-        </p>
+      <label className="label">Short handle</label>
+      <input className="input" placeholder="e.g. nexatech" value={form.slug}
+        onChange={e => {
+          const slug = e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '')
+          setForm(f => ({ ...f, slug }))
+          setSlugStatus(null)
+        }}
+        onBlur={() => checkSlug(form.slug)} />
+      <p style={{
+        fontSize: '11px', marginTop: '6px', marginBottom: '16px',
+        color: slugStatus === 'taken' ? 'var(--red)' : slugStatus === 'free' ? 'var(--green)' : 'var(--text-muted)',
+      }}>
+        {slugStatus === 'checking' ? 'Checking...'
+          : slugStatus === 'taken' ? '✗ Already taken'
+          : slugStatus === 'free' ? '✓ Available'
+          : 'Lowercase letters, numbers and hyphens'}
+      </p>
+
+      <div className="tx-status pending" style={{ marginBottom: '12px' }}>
+        <span>ℹ️</span>
+        <span style={{ fontSize: '12px' }}>Your business name and handle are stored publicly on the blockchain and can't be changed later.</span>
       </div>
 
       {error && (
         <div className="tx-status error" style={{ marginBottom: '12px' }}>
-          <span>❌</span>
-          <span style={{ fontSize: '12px', wordBreak: 'break-word' }}>{error}</span>
+          <span>❌</span><span style={{ fontSize: '12px' }}>{error}</span>
         </div>
       )}
 
-      <button
-        className="btn btn-primary"
-        style={{ width: '100%' }}
-        onClick={handleRegister}
-        disabled={isPending || !ready}
-      >
-        {!ready
-          ? <span className="pulse">⏳ Preparing wallet...</span>
-          : isPending
-            ? <span className="pulse">⏳ Registering...</span>
-            : '⚡ Register Business — free'}
+      <button className="btn btn-primary" style={{ width: '100%' }} onClick={register} disabled={busy || slugStatus === 'taken'}>
+        {busy ? <span className="pulse">⏳ Registering...</span> : '⚡ Register — free'}
       </button>
-
-      {address && (
-        <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '12px', textAlign: 'center', fontFamily: 'monospace' }}>
-          Smart wallet: {address}
-        </p>
-      )}
     </div>
   )
 }
