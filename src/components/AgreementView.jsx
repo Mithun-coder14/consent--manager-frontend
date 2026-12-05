@@ -11,6 +11,7 @@ import { loadDocument, prepareDocument, openDocumentInNewTab } from '../docUploa
 import { extractText } from '../extractText'
 import { summarizeTandC } from '../groq'
 import { notify } from '../notify'
+import { downloadCertificate } from '../certificate'
 import {
   STATUS, S, typeIcon, typeLabel, isZero, sameAddress, formatDate, formatDateTime,
   parseInviteFromHash, clearInviteFromUrl, loadInvites, buildInviteLink, friendlyError,
@@ -33,6 +34,7 @@ function AgreementView() {
   const [copied, setCopied] = useState(null)
   const [requestNote, setRequestNote] = useState(null)   // string while the form is open
   const [revision, setRevision] = useState(null)         // { file, note, endDate, signNow }
+  const [certBusy, setCertBusy] = useState(false)
 
   /** Sends a sponsored transaction, refreshes data, optionally notifies. Returns { hash, receipt } or null. */
   const run = async (label, functionName, args, successText, notifyEvent) => {
@@ -219,6 +221,19 @@ function AgreementView() {
           </p>
         )}
 
+        <div style={{ display: 'flex', gap: '8px', marginTop: '12px', flexWrap: 'wrap' }}>
+          <button className="btn btn-outline" style={{ flex: 1, minWidth: '150px' }} disabled={certBusy}
+            onClick={async () => {
+              setCertBusy(true)
+              try { await downloadCertificate({ id, ...data }) } catch (err) { setError(friendlyError(err)) } finally { setCertBusy(false) }
+            }}>
+            {certBusy ? <span className="pulse">⏳ Building PDF...</span> : '📜 Download certificate'}
+          </button>
+          <button className="btn btn-outline" style={{ flex: 1, minWidth: '150px' }}
+            onClick={() => copy(`${window.location.origin}/verify/${id}`, 'verify')}>
+            {copied === 'verify' ? '✅ Copied!' : '🔍 Copy verification link'}
+          </button>
+        </div>
         <a href={`${EXPLORER_URL}/address/${LEXCHAIN_ADDRESS}`} target="_blank" rel="noopener noreferrer"
           style={{ fontSize: '11px', color: 'var(--purple-bright)', display: 'block', marginTop: '8px' }}>
           Blockchain record ↗

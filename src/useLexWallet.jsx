@@ -4,7 +4,7 @@ import { CHAIN, RPC_URL } from './contracts/config'
 
 export const publicClient = createPublicClient({
   chain: CHAIN,
-  transport: http(RPC_URL),
+  transport: http(RPC_URL, { batch: true }),
 })
 
 export function useLexWallet() {

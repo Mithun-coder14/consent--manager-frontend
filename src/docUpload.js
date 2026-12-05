@@ -1,11 +1,12 @@
-import { uploadToPinata, generateContentHash, fetchFromIPFS } from './pinata'
+import { uploadToPinata, generateContentHash, fetchFromIPFS, checkFileSize } from './pinata'
 import { encryptFile, decryptDocument } from './docCrypto'
 
 /** Hash the original, encrypt it, upload the ciphertext. Returns { cid, hash } */
-export async function prepareDocument(file) {
+export async function prepareDocument(file, onProgress) {
+  checkFileSize(file)
   const hash = await generateContentHash(file)
   const encrypted = await encryptFile(file)
-  const { cid } = await uploadToPinata(encrypted)
+  const { cid } = await uploadToPinata(encrypted, onProgress)
   return { cid, hash }
 }
 

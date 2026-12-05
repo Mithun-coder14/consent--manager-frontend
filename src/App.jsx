@@ -6,6 +6,8 @@ import CreateAgreement from './components/CreateAgreement'
 import AgreementsList from './components/AgreementsList'
 import AgreementView from './components/AgreementView'
 import { TermsPage, PrivacyPage } from './components/LegalPages'
+import VerifyPage from './components/VerifyPage'
+import InstallPrompt from './components/InstallPrompt'
 import { useLexWallet } from './useLexWallet'
 import { NETWORK } from './contracts/config'
 import './index.css'
@@ -45,13 +47,18 @@ function Header() {
                 <span className="header-email">{displayName}</span>
               </div>
               {address && (
-                <span onClick={copyAddress} title="Click to copy"
-                  style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'monospace', cursor: 'pointer' }}>
+                <span
+                  onClick={copyAddress}
+                  title="Click to copy"
+                  style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'monospace', cursor: 'pointer' }}
+                >
                   {copied ? 'Copied!' : `${address.slice(0, 8)}...${address.slice(-6)}`}
                 </span>
               )}
             </div>
-            <button className="btn btn-danger" style={{ padding: '6px 12px', fontSize: '12px' }} onClick={logout}>Sign out</button>
+            <button className="btn btn-danger" style={{ padding: '6px 12px', fontSize: '12px' }} onClick={logout}>
+              Sign out
+            </button>
           </div>
         ) : (
           <button className="btn btn-primary" onClick={login}>Get Started</button>
@@ -68,6 +75,8 @@ function Footer() {
       <span>·</span>
       <Link to="/privacy">Privacy</Link>
       <span>·</span>
+      <Link to="/verify">Verify a document</Link>
+      <span>·</span>
       <span>Records secured on Base</span>
     </div>
   )
@@ -78,8 +87,12 @@ function Welcome() {
   return (
     <div className="empty-state">
       <div className="icon">⚡</div>
-      <p style={{ fontSize: '22px', fontWeight: '700', color: 'var(--text)', marginBottom: '8px' }}>Welcome to LexChain</p>
-      <p style={{ marginBottom: '8px', color: 'var(--text-dim)' }}>Agreements on Blockchain — If anyone changes, everyone knows.</p>
+      <p style={{ fontSize: '22px', fontWeight: '700', color: 'var(--text)', marginBottom: '8px' }}>
+        Welcome to LexChain
+      </p>
+      <p style={{ marginBottom: '8px', color: 'var(--text-dim)' }}>
+        Agreements on Blockchain — If anyone changes, everyone knows.
+      </p>
       <p style={{ marginBottom: '24px', fontSize: '13px', color: 'var(--text-muted)' }}>
         Rental agreements · Employment contracts · NDAs · T&Cs · Partnerships
       </p>
@@ -102,7 +115,9 @@ function SignInForAgreement() {
       <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '24px' }}>
         Sign in to review it. No crypto or fees needed.
       </p>
-      <button className="btn btn-primary" style={{ width: '100%' }} onClick={login}>Sign in to continue</button>
+      <button className="btn btn-primary" style={{ width: '100%' }} onClick={login}>
+        Sign in to continue
+      </button>
     </div>
   )
 }
@@ -114,7 +129,7 @@ function App() {
 
   const path = location.pathname
   const isAgreementPage = path.startsWith('/agreement/')
-  const isLegalPage = path === '/terms' || path === '/privacy'
+  const isPublicPage = path === '/terms' || path === '/privacy' || path.startsWith('/verify')
 
   const activeTab =
     path.startsWith('/create') ? 'create'
@@ -123,26 +138,39 @@ function App() {
     : ''
 
   if (!ready) {
-    return <div className="empty-state" style={{ paddingTop: '120px' }}><p className="pulse">Loading LexChain...</p></div>
+    return (
+      <div className="empty-state" style={{ paddingTop: '120px' }}>
+        <p className="pulse">Loading LexChain...</p>
+      </div>
+    )
   }
 
   return (
     <div className="app-shell">
       <Header />
 
-      {authenticated && !isAgreementPage && !isLegalPage && (
+      {authenticated && !isAgreementPage && !isPublicPage && (
         <div className="tabs">
-          <button className={`tab ${activeTab === 'agreements' ? 'active' : ''}`} onClick={() => navigate('/')}>My Agreements</button>
-          <button className={`tab ${activeTab === 'create' ? 'active' : ''}`} onClick={() => navigate('/create')}>+ Create</button>
-          <button className={`tab ${activeTab === 'business' ? 'active' : ''}`} onClick={() => navigate('/business')}>Business</button>
+          <button className={`tab ${activeTab === 'agreements' ? 'active' : ''}`} onClick={() => navigate('/')}>
+            My Agreements
+          </button>
+          <button className={`tab ${activeTab === 'create' ? 'active' : ''}`} onClick={() => navigate('/create')}>
+            + Create
+          </button>
+          <button className={`tab ${activeTab === 'business' ? 'active' : ''}`} onClick={() => navigate('/business')}>
+            Business
+          </button>
         </div>
       )}
 
       <div className="content">
-        {isLegalPage ? (
+        {isPublicPage ? (
+          // Pages anyone can open without signing in
           <Routes>
             <Route path="/terms" element={<TermsPage />} />
             <Route path="/privacy" element={<PrivacyPage />} />
+            <Route path="/verify" element={<VerifyPage />} />
+            <Route path="/verify/:id" element={<VerifyPage />} />
           </Routes>
         ) : !authenticated ? (
           isAgreementPage ? <SignInForAgreement /> : <Welcome />
@@ -158,6 +186,7 @@ function App() {
       </div>
 
       <Footer />
+      <InstallPrompt />
     </div>
   )
 }

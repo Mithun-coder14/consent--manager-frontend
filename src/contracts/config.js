@@ -3,7 +3,9 @@ import LexChainV4 from './LexChainV4.json'
 
 export const NETWORK = import.meta.env.VITE_NETWORK === 'mainnet' ? 'mainnet' : 'sepolia'
 export const CHAIN = NETWORK === 'mainnet' ? base : baseSepolia
-export const RPC_URL = NETWORK === 'mainnet' ? 'https://mainnet.base.org' : 'https://sepolia.base.org'
+export const RPC_URL =
+  import.meta.env.VITE_RPC_URL ||
+  (NETWORK === 'mainnet' ? 'https://mainnet.base.org' : 'https://sepolia.base.org')
 export const EXPLORER_URL = NETWORK === 'mainnet' ? 'https://basescan.org' : 'https://sepolia.basescan.org'
 
 const ADDRESSES = {

@@ -9,10 +9,11 @@ import { BrowserRouter } from 'react-router-dom'
 import { CHAIN, RPC_URL } from './contracts/config'
 import './index.css'
 import App from './App.jsx'
+import ErrorBoundary from './components/ErrorBoundary'
 
 const config = createConfig({
   chains: [CHAIN],
-  transports: { [CHAIN.id]: http(RPC_URL) },
+  transports: { [CHAIN.id]: http(RPC_URL, { batch: true }) },
 })
 
 const queryClient = new QueryClient()
@@ -33,7 +34,9 @@ createRoot(document.getElementById('root')).render(
         <SmartWalletsProvider>
           <QueryClientProvider client={queryClient}>
             <WagmiProvider config={config}>
-              <App />
+              <ErrorBoundary>
+                <App />
+              </ErrorBoundary>
             </WagmiProvider>
           </QueryClientProvider>
         </SmartWalletsProvider>
@@ -41,3 +44,10 @@ createRoot(document.getElementById('root')).render(
     </BrowserRouter>
   </StrictMode>,
 )
+
+// Register the PWA service worker (production only, so it never caches during development)
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch((err) => console.warn('Service worker failed:', err))
+  })
+}
