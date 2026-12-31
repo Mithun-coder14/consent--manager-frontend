@@ -4,51 +4,106 @@ import { useReadContract } from 'wagmi'
 import { encodeFunctionData, parseEventLogs, zeroAddress } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 import { AGREEMENT_REGISTRY_ADDRESS, AGREEMENT_REGISTRY_ABI } from '../contracts/config'
-import { uploadToPinata, generateContentHash } from '../pinata'
+import { uploadDocument, generateContentHash, MAX_DOCUMENT_BYTES } from '../pinata'
 import { summarizeTandC } from '../groq'
 import { useLexWallet, publicClient } from '../useLexWallet'
 import { extractText } from '../extractText'
-const AGREEMENT_TYPES = [
-  { id: 'tandc', label: 'T&C / Privacy Policy', icon: '📋' },
-  { id: 'rental', label: 'Rental Agreement', icon: '🏠' },
-  { id: 'employment', label: 'Employment Contract', icon: '💼' },
-  { id: 'nda', label: 'NDA', icon: '🔒' },
-  { id: 'freelance', label: 'Freelance Contract', icon: '💻' },
-  { id: 'insurance', label: 'Insurance Policy', icon: '🛡️' },
-  { id: 'lease', label: 'Lease Agreement', icon: '🔑' },
-  { id: 'partnership', label: 'Partnership Agreement', icon: '🤝' },
-]
+import { AGREEMENT_TYPES, typeInfo } from '../agreementTypes'
+import { TEMPLATES, emptyValues, validateValues } from '../templates'
+import { makeAgreementPdf } from '../makePdf'
+import Icon from './Icon'
+import AiSummary from './AiSummary'
 
 const ZERO_BYTES32 = '0x0000000000000000000000000000000000000000000000000000000000000000'
+const STEP_LABELS = ['Type', 'Document', 'Other person', 'Review']
+
+// Which template field holds each party's name: [first party, second party]
+const TEMPLATE_PARTIES = {
+  'freelance-service': [['clientName', 'Client'], ['freelancerName', 'Freelancer']],
+  'mutual-nda': [['partyAName', 'First party'], ['partyBName', 'Second party']],
+  'personal-loan': [['lenderName', 'Lender'], ['borrowerName', 'Borrower']],
+  'pg-stay': [['ownerName', 'Owner'], ['residentName', 'Resident']],
+}
+
+const tomorrowISO = () => {
+  const d = new Date()
+  d.setDate(d.getDate() + 1)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+const fileSlug = (s) => s.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 60) || 'agreement'
+
+function Stepper({ step }) {
+  return (
+    <div className="stepper">
+      {STEP_LABELS.map((label, i) => (
+        <div key={label} className={`step ${i + 1 < step ? 'done' : ''} ${i + 1 === step ? 'current' : ''}`}>
+          <div className="step-bar" />
+          <div className="step-label">{label}</div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function Field({ field, value, onChange }) {
+  const common = {
+    className: 'input', value, placeholder: field.placeholder,
+    onChange: e => onChange(e.target.value),
+  }
+  return (
+    <div className="field">
+      <label className="label">{field.label}</label>
+      {field.type === 'textarea' ? <textarea rows={3} {...common} />
+        : field.type === 'select' ? (
+          <select {...common}>
+            {field.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        )
+        : <input type={field.type === 'number' ? 'number' : field.type === 'date' ? 'date' : 'text'}
+            min={field.type === 'number' ? 0 : undefined} max={field.max} {...common} />}
+    </div>
+  )
+}
 
 function CreateAgreement() {
   const navigate = useNavigate()
   const { address, sendTx, ready } = useLexWallet()
+  const [minDate] = useState(tomorrowISO)
   const [step, setStep] = useState(1)
   const [agreementType, setAgreementType] = useState('')
-  const [form, setForm] = useState({
-    title: '', description: '', partyBAddress: '', partyBName: '', endDate: '',
-  })
-  const [partyMode, setPartyMode] = useState('invite') // 'invite' | 'wallet'
-  const [signNow, setSignNow] = useState(true)
 
+  // Document
+  const [docMode, setDocMode] = useState('template') // 'template' | 'upload'
+  const [templateValues, setTemplateValues] = useState({})
+  const [myRole, setMyRole] = useState(1) // index into TEMPLATE_PARTIES
+  const [templateError, setTemplateError] = useState(null)
   const [file, setFile] = useState(null)
-  const [fileText, setFileText] = useState('')
   const [uploading, setUploading] = useState(false)
   const [uploadedCID, setUploadedCID] = useState('')
   const [uploadedHash, setUploadedHash] = useState('')
-  const [uploadSuccess, setUploadSuccess] = useState(false)
   const [summarizing, setSummarizing] = useState(false)
   const [aiSummary, setAiSummary] = useState(null)
+
+  // Agreement details
+  const [form, setForm] = useState({ title: '', description: '', partyBAddress: '', partyBName: '', endDate: '' })
+  const [partyMode, setPartyMode] = useState('invite') // 'invite' | 'wallet'
+  const [signNow, setSignNow] = useState(true)
 
   const [searchSlug, setSearchSlug] = useState('')
   const [foundBusiness, setFoundBusiness] = useState(null)
   const [searching, setSearching] = useState(false)
+  const [searchError, setSearchError] = useState(null)
 
   const [isPending, setIsPending] = useState(false)
   const [error, setError] = useState(null)
   const [created, setCreated] = useState(null) // { id, link, isInvite, txHash }
   const [linkCopied, setLinkCopied] = useState(false)
+
+  const template = TEMPLATES.find(t => t.agreementType === agreementType)
+  const usingTemplate = !!template && docMode === 'template'
+  const documentReady = !!uploadedCID && !!uploadedHash
 
   const { refetch: searchBusiness } = useReadContract({
     address: AGREEMENT_REGISTRY_ADDRESS,
@@ -58,41 +113,71 @@ function CreateAgreement() {
     query: { enabled: false },
   })
 
-  const handleSearchBusiness = async () => {
-    if (!searchSlug) return
-    setSearching(true)
-    setFoundBusiness(null)
+  const chooseType = (id) => {
+    setAgreementType(id)
+    const t = TEMPLATES.find(x => x.agreementType === id)
+    setDocMode(t ? 'template' : 'upload')
+    setTemplateValues(t ? emptyValues(t) : {})
+    resetDocument()
+  }
+
+  const resetDocument = () => {
+    setFile(null)
+    setUploadedCID('')
+    setUploadedHash('')
+    setAiSummary(null)
+  }
+
+  // Hash the original file, then send it to the server, which encrypts it before storing on IPFS
+  const storeDocument = async (selected) => {
+    setUploading(true)
+    setAiSummary(null)
+    setError(null)
     try {
-      const result = await searchBusiness()
-      if (result.data) {
-        setFoundBusiness(result.data)
-        setForm(f => ({ ...f, partyBAddress: result.data.wallet, partyBName: result.data.name }))
-      } else {
-        alert('Business not found')
-      }
-    } catch {
-      alert('Business not found')
+      setFile(selected)
+      setUploadedHash(await generateContentHash(selected))
+      const { cid } = await uploadDocument(selected)
+      setUploadedCID(cid)
+      return true
+    } catch (err) {
+      resetDocument()
+      setError(err.message)
+      return false
+    } finally {
+      setUploading(false)
     }
-    setSearching(false)
   }
 
   const handleFileUpload = async (e) => {
-    const selectedFile = e.target.files[0]
-    if (!selectedFile) return
-    setFile(selectedFile)
-    setUploading(true)
-    setUploadSuccess(false)
-    setAiSummary(null)
-    try {
-      setUploadedHash(await generateContentHash(selectedFile))
-      const result = await uploadToPinata(selectedFile)
-      setUploadedCID(result.cid)
-      
-      setUploadSuccess(true)
-    } catch (err) {
-      alert('Upload failed: ' + err.message)
-    } finally {
-      setUploading(false)
+    const selected = e.target.files[0]
+    e.target.value = ''
+    if (!selected) return
+    if (selected.size > MAX_DOCUMENT_BYTES) {
+      setError('This file is larger than 4 MB. Please compress the PDF and try again.')
+      return
+    }
+    if (await storeDocument(selected) && !form.title) {
+      setForm(f => ({ ...f, title: selected.name.replace(/\.[^.]+$/, '') }))
+    }
+  }
+
+  const handleGenerate = async () => {
+    setTemplateError(null)
+    const problem = validateValues(template, templateValues)
+    if (problem) { setTemplateError(problem); return }
+
+    const parties = TEMPLATE_PARTIES[template.id]
+    const otherName = templateValues[parties[myRole === 0 ? 1 : 0][0]]
+    const title = template.title(templateValues)
+    const pdf = await makeAgreementPdf(template.build(templateValues), `${fileSlug(title)}.pdf`)
+
+    if (await storeDocument(pdf)) {
+      setForm(f => ({
+        ...f,
+        title,
+        partyBName: otherName,
+        endDate: template.endDate(templateValues) || f.endDate,
+      }))
     }
   }
 
@@ -103,36 +188,62 @@ function CreateAgreement() {
       const text = await extractText(await file.arrayBuffer())
       setAiSummary(await summarizeTandC(text))
     } catch (err) {
-      alert('AI summarization failed: ' + err.message)
+      setError('AI summary failed: ' + err.message)
     } finally {
       setSummarizing(false)
     }
+  }
+
+  const previewFile = () => {
+    if (!file) return
+    const url = URL.createObjectURL(file)
+    window.open(url, '_blank', 'noopener')
+    setTimeout(() => URL.revokeObjectURL(url), 60_000)
+  }
+
+  const handleSearchBusiness = async () => {
+    if (!searchSlug) return
+    setSearching(true)
+    setFoundBusiness(null)
+    setSearchError(null)
+    try {
+      const result = await searchBusiness()
+      if (result.data && result.data.wallet !== zeroAddress) {
+        setFoundBusiness(result.data)
+        setForm(f => ({ ...f, partyBAddress: result.data.wallet, partyBName: result.data.name }))
+      } else {
+        setSearchError('No business found with that name.')
+      }
+    } catch {
+      setSearchError('No business found with that name.')
+    }
+    setSearching(false)
   }
 
   const handleCreate = async () => {
     setError(null)
 
     if (!form.title || !uploadedCID || !form.endDate) {
-      setError('Please complete all fields')
+      setError('Please complete all the steps first.')
       return
     }
     if (partyMode === 'invite' && !form.partyBName.trim()) {
-      setError("Please enter the other party's name")
+      setError("Please enter the other person's name.")
       return
     }
     if (partyMode === 'wallet') {
-      if (!form.partyBAddress.trim()) {
-        setError("Please enter the other party's wallet address")
+      if (!/^0x[0-9a-fA-F]{40}$/.test(form.partyBAddress.trim())) {
+        setError('That wallet address does not look right.')
         return
       }
       if (address && address.toLowerCase() === form.partyBAddress.trim().toLowerCase()) {
-        setError('Party B cannot be your own wallet address.')
+        setError("The other person can't be you.")
         return
       }
     }
-    const endDateTimestamp = Math.floor(new Date(form.endDate).getTime() / 1000)
+    const endDateTimestamp = Math.floor(new Date(`${form.endDate}T23:59:59`).getTime() / 1000)
     if (endDateTimestamp <= Math.floor(Date.now() / 1000)) {
-      setError('End date must be in the future.')
+      setError('The end date must be in the future.')
       return
     }
 
@@ -153,35 +264,20 @@ function CreateAgreement() {
         abi: AGREEMENT_REGISTRY_ABI,
         functionName: 'createAgreement',
         args: [
-          agreementType,
-          form.title,
-          form.description,
-          uploadedCID,
-          uploadedHash,
-          partyB,
-          form.partyBName,
-          BigInt(endDateTimestamp),
-          ZERO_BYTES32,
-          inviteSigner,
-          signNow,
+          agreementType, form.title, form.description, uploadedCID, uploadedHash,
+          partyB, form.partyBName, BigInt(endDateTimestamp), ZERO_BYTES32, inviteSigner, signNow,
         ],
       })
 
       const hash = await sendTx({ to: AGREEMENT_REGISTRY_ADDRESS, data })
 
-      // Find the new agreement ID from the AgreementCreated event
       const receipt = await publicClient.getTransactionReceipt({ hash })
-      const events = parseEventLogs({
-        abi: AGREEMENT_REGISTRY_ABI,
-        eventName: 'AgreementCreated',
-        logs: receipt.logs,
-      })
+      const events = parseEventLogs({ abi: AGREEMENT_REGISTRY_ABI, eventName: 'AgreementCreated', logs: receipt.logs })
       const id = events[0]?.args?.id
-      if (!id) throw new Error('Agreement created, but could not read its ID. Check My Agreements.')
+      if (!id) throw new Error('The agreement was created, but its ID could not be read. Check Your agreements.')
 
       const baseLink = `${window.location.origin}/agreement/${id}`
       const link = inviteKey ? `${baseLink}#invite=${inviteKey}` : baseLink
-
       if (inviteKey) {
         try { localStorage.setItem(`lexchain-invite-${id}`, inviteKey) } catch { /* storage unavailable */ }
       }
@@ -201,59 +297,51 @@ function CreateAgreement() {
     setTimeout(() => setLinkCopied(false), 2000)
   }
 
-  const whatsappLink = created
-    ? `https://wa.me/?text=${encodeURIComponent(`Please review and sign "${form.title}" on LexChain: ${created.link}`)}`
-    : ''
+  const errorBox = error && (
+    <div className="notice error" style={{ marginBottom: 14 }}><Icon name="alert" size={17} /><span>{error}</span></div>
+  )
 
-  // ============ SUCCESS SCREEN ============
+  // ============ SUCCESS ============
   if (created) {
+    const whatsapp = `https://wa.me/?text=${encodeURIComponent(`Hi ${form.partyBName}, please review and sign "${form.title}" on Unblink: ${created.link}`)}`
     return (
-      <div className="card card-glow" style={{ padding: '32px' }}>
-        <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-          <p style={{ fontSize: '48px', marginBottom: '12px' }}>🎉</p>
-          <p style={{ fontSize: '18px', fontWeight: '700', marginBottom: '6px' }}>Agreement Created!</p>
-          <p style={{ fontSize: '13px', color: 'var(--text-muted)' }}>
-            {signNow ? 'You have already signed it.' : "You haven't signed yet — you can sign anytime from the agreement page."}
+      <div className="card" style={{ padding: 30 }}>
+        <div style={{ textAlign: 'center', marginBottom: 22 }}>
+          <div className="empty-state" style={{ padding: 0 }}><div className="icon"><Icon name="checkCircle" size={28} /></div></div>
+          <h1 className="page-title" style={{ fontSize: 26 }}>Agreement created</h1>
+          <p className="muted" style={{ marginTop: 6 }}>
+            {signNow ? 'You have signed it. ' : "You haven't signed yet — you can sign from the agreement page. "}
+            {created.isInvite ? `Now send the link to ${form.partyBName}.` : 'The other party will see it in their agreements.'}
           </p>
         </div>
 
-        <label className="label">
-          {created.isInvite ? `Invite link for ${form.partyBName}` : 'Agreement link'}
-        </label>
-        <input className="input" readOnly value={created.link}
-          onFocus={e => e.target.select()} style={{ fontFamily: 'monospace', fontSize: '11px', marginBottom: '10px' }} />
+        <label className="label">{created.isInvite ? `Invite link for ${form.partyBName}` : 'Agreement link'}</label>
+        <input className="input mono" readOnly value={created.link} onFocus={e => e.target.select()} style={{ fontSize: 12, marginBottom: 10 }} />
 
-        <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
-          <button className="btn btn-primary" style={{ flex: 1 }} onClick={copyLink}>
-            {linkCopied ? '✅ Copied!' : '🔗 Copy link'}
+        <div className="grid-2" style={{ gap: 10, marginBottom: 12 }}>
+          <button className="btn btn-primary" onClick={copyLink}>
+            <Icon name={linkCopied ? 'check' : 'copy'} size={16} /> {linkCopied ? 'Copied' : 'Copy link'}
           </button>
-          <a className="btn btn-outline" style={{ flex: 1, textDecoration: 'none' }}
-            href={whatsappLink} target="_blank" rel="noopener noreferrer">
-            💬 Share on WhatsApp
+          <a className="btn btn-outline" href={whatsapp} target="_blank" rel="noopener noreferrer">
+            <Icon name="whatsapp" size={16} /> Send on WhatsApp
           </a>
         </div>
 
         {created.isInvite && (
-          <div className="tx-status pending" style={{ marginBottom: '16px' }}>
-            <span>🔐</span>
-            <span style={{ fontSize: '12px' }}>
-              This link works like a key — whoever opens it first can sign as Party B. Send it only to {form.partyBName}.
-            </span>
+          <div className="notice info" style={{ marginBottom: 18 }}>
+            <Icon name="lock" size={17} />
+            <span>This link works like a key: whoever opens it first can read and sign as {form.partyBName}. Send it only to them.</span>
           </div>
         )}
 
-        <div style={{ display: 'flex', gap: '8px' }}>
-          <button className="btn btn-outline" style={{ flex: 1 }} onClick={() => navigate(`/agreement/${created.id}`)}>
-            Open agreement
-          </button>
-          <button className="btn btn-outline" style={{ flex: 1 }} onClick={() => navigate('/')}>
-            My Agreements
-          </button>
+        <div className="grid-2" style={{ gap: 10 }}>
+          <button className="btn btn-outline" onClick={() => navigate(`/agreement/${created.id}`)}>Open agreement</button>
+          <button className="btn btn-ghost" onClick={() => navigate('/')}>Back to your agreements</button>
         </div>
 
         <a href={`https://basescan.org/tx/${created.txHash}`} target="_blank" rel="noopener noreferrer"
-          style={{ fontSize: '11px', color: 'var(--purple-bright)', display: 'block', textAlign: 'center', marginTop: '16px' }}>
-          View transaction on Basescan ↗
+          className="tiny" style={{ display: 'block', textAlign: 'center', marginTop: 18 }}>
+          View the blockchain record <Icon name="external" size={12} />
         </a>
       </div>
     )
@@ -262,178 +350,209 @@ function CreateAgreement() {
   // ============ STEPS ============
   return (
     <div>
+      <h1 className="page-title" style={{ marginBottom: 18 }}>New agreement</h1>
+      <Stepper step={step} />
+
       {step === 1 && (
         <div className="card">
-          <p className="section-title">What type of agreement?</p>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '10px', marginBottom: '16px' }}>
-            {AGREEMENT_TYPES.map(type => (
-              <button
-                key={type.id}
-                onClick={() => setAgreementType(type.id)}
-                style={{
-                  padding: '16px', borderRadius: '12px', cursor: 'pointer', textAlign: 'left',
-                  fontSize: '13px', fontWeight: '500', transition: 'all 0.2s',
-                  border: `1px solid ${agreementType === type.id ? 'var(--purple)' : 'var(--border)'}`,
-                  background: agreementType === type.id ? 'var(--purple-dim)' : 'transparent',
-                  color: agreementType === type.id ? 'var(--purple-bright)' : 'var(--text-muted)',
-                }}
-              >
-                <div style={{ fontSize: '24px', marginBottom: '6px' }}>{type.icon}</div>
-                {type.label}
-              </button>
-            ))}
+          <p className="section-title">What kind of agreement?</p>
+          <div className="choice-grid" style={{ marginBottom: 18 }}>
+            {AGREEMENT_TYPES.map(type => {
+              const hasTemplate = TEMPLATES.some(t => t.agreementType === type.id)
+              return (
+                <button key={type.id} className={`choice ${agreementType === type.id ? 'selected' : ''}`}
+                  onClick={() => chooseType(type.id)}>
+                  <div className="type-tile" style={{ width: 36, height: 36 }}><Icon name={type.icon} size={17} /></div>
+                  <div>
+                    <div className="choice-title">{type.label}</div>
+                    <div className="choice-sub">{hasTemplate ? 'Ready-made template' : type.hint}</div>
+                  </div>
+                </button>
+              )
+            })}
           </div>
-          <button className="btn btn-primary" style={{ width: '100%' }} onClick={() => setStep(2)} disabled={!agreementType}>
-            Next →
+          <button className="btn btn-primary btn-block" onClick={() => setStep(2)} disabled={!agreementType}>
+            Continue <Icon name="arrowRight" size={16} />
           </button>
         </div>
       )}
 
       {step === 2 && (
         <div className="card">
-          <p className="section-title">Upload Agreement Document</p>
+          <p className="section-title">{typeInfo(agreementType).label}</p>
 
-          <div style={{ marginBottom: '16px' }}>
-            <label className="label">Agreement Title</label>
-            <input className="input" placeholder="e.g. Rental Agreement - 2BHK Koramangala"
-              value={form.title} onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
-          </div>
+          {template && (
+            <div className="segmented" role="tablist">
+              <button className={`segment ${docMode === 'template' ? 'active' : ''}`}
+                onClick={() => { setDocMode('template'); resetDocument() }}>Fill in a template</button>
+              <button className={`segment ${docMode === 'upload' ? 'active' : ''}`}
+                onClick={() => { setDocMode('upload'); resetDocument() }}>Upload my own file</button>
+            </div>
+          )}
 
-          <div style={{ marginBottom: '16px' }}>
-            <label className="label">Description (optional)</label>
-            <input className="input" placeholder="Brief description of this agreement"
-              value={form.description} onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
-          </div>
-
-          <div className={`upload-area ${uploadSuccess ? 'success' : ''}`}
-            onClick={() => document.getElementById('agreementFile').click()} style={{ marginBottom: '16px' }}>
-            <input type="file" accept=".pdf,.txt,.doc,.docx" onChange={handleFileUpload}
-              style={{ display: 'none' }} id="agreementFile" />
-            {uploading ? (
-              <p className="pulse" style={{ fontSize: '14px', color: 'var(--text-muted)' }}>⏳ Uploading to IPFS...</p>
-            ) : uploadSuccess ? (
-              <div>
-                <p style={{ fontSize: '14px', color: 'var(--green)', fontWeight: '600' }}>✅ {file?.name}</p>
-                <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px', fontFamily: 'monospace' }}>
-                  CID: {uploadedCID.slice(0, 24)}...
-                </p>
-              </div>
-            ) : (
-              <div>
-                <p style={{ fontSize: '32px' }}>📄</p>
-                <p style={{ fontSize: '14px', color: 'var(--text-dim)' }}>Click to upload document</p>
-                <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>PDF, TXT, DOC supported</p>
-              </div>
-            )}
-          </div>
-
-          {uploadSuccess && (
+          {usingTemplate && !documentReady && (
             <>
-              <button className="btn btn-outline" style={{ width: '100%', marginBottom: '12px' }}
-                onClick={handleSummarize} disabled={summarizing}>
-                {summarizing ? <span className="pulse">🤖 AI analyzing...</span> : '🤖 Summarize with AI'}
-              </button>
-              {aiSummary && (
-                <div className="card card-glow" style={{ marginBottom: '12px' }}>
-                  <p style={{ fontSize: '13px', color: 'var(--text-dim)', lineHeight: '1.6', marginBottom: '8px' }}>
-                    {aiSummary.summary}
-                  </p>
-                  <span className={`badge ${aiSummary.risk_level === 'High' ? 'badge-red' : aiSummary.risk_level === 'Medium' ? 'badge-amber' : 'badge-green'}`}>
-                    Risk: {aiSummary.risk_level}
-                  </span>
+              <p className="small muted" style={{ marginBottom: 16 }}>{template.tagline}</p>
+
+              <div className="field">
+                <label className="label">You are the</label>
+                <div className="segmented" style={{ marginBottom: 0 }}>
+                  {TEMPLATE_PARTIES[template.id].map(([, role], i) => (
+                    <button key={role} className={`segment ${myRole === i ? 'active' : ''}`} onClick={() => setMyRole(i)}>
+                      {role}
+                    </button>
+                  ))}
                 </div>
+              </div>
+
+              {template.fields
+                .filter(f => !(f.key === 'instalment' && templateValues.repayment !== 'monthly'))
+                .map(f => (
+                  <Field key={f.key} field={f} value={templateValues[f.key] ?? ''}
+                    onChange={v => setTemplateValues(vals => ({ ...vals, [f.key]: v }))} />
+                ))}
+
+              {template.note && (
+                <div className="notice neutral" style={{ marginBottom: 14 }}><Icon name="info" size={17} /><span>{template.note}</span></div>
               )}
+              {templateError && (
+                <div className="notice error" style={{ marginBottom: 14 }}><Icon name="alert" size={17} /><span>{templateError}</span></div>
+              )}
+              {errorBox}
+
+              <button className="btn btn-primary btn-block" onClick={handleGenerate} disabled={uploading}>
+                {uploading ? <><span className="spinner" /> Creating and encrypting the document…</> : <><Icon name="file" size={16} /> Create the document</>}
+              </button>
+              <p className="hint" style={{ textAlign: 'center' }}>A template is a starting point, not legal advice. Read it before you sign.</p>
             </>
           )}
 
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button className="btn btn-outline" onClick={() => setStep(1)} style={{ flex: 1 }}>← Back</button>
-            <button className="btn btn-primary" style={{ flex: 2 }} onClick={() => setStep(3)}
-              disabled={!uploadSuccess || !form.title}>Next →</button>
+          {!usingTemplate && !documentReady && (
+            <>
+              <div className="upload-area" onClick={() => !uploading && document.getElementById('agreementFile').click()}>
+                <input type="file" accept=".pdf,.txt,.docx" onChange={handleFileUpload} style={{ display: 'none' }} id="agreementFile" />
+                {uploading ? (
+                  <p className="muted"><span className="spinner" /> Encrypting and uploading…</p>
+                ) : (
+                  <>
+                    <div className="row" style={{ justifyContent: 'center', color: 'var(--accent)', marginBottom: 8 }}><Icon name="upload" size={26} /></div>
+                    <p style={{ fontWeight: 600 }}>Choose a file</p>
+                    <p className="small muted" style={{ marginTop: 4 }}>PDF, Word (.docx) or text · up to 4 MB</p>
+                  </>
+                )}
+              </div>
+              <p className="hint" style={{ marginTop: 10 }}>
+                <Icon name="lock" size={12} /> The file is encrypted before it is stored. Only you and the other person can open it.
+              </p>
+              {errorBox}
+            </>
+          )}
+
+          {documentReady && (
+            <>
+              <div className="notice success" style={{ marginTop: 0, marginBottom: 16 }}>
+                <Icon name="checkCircle" size={18} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{file?.name}</div>
+                  <div className="tiny">Encrypted and stored. Its fingerprint will be recorded when you create the agreement.</div>
+                </div>
+              </div>
+
+              <div className="row" style={{ gap: 8, marginBottom: 16, flexWrap: 'wrap' }}>
+                <button className="btn btn-outline btn-sm" onClick={previewFile}><Icon name="eye" size={15} /> Preview</button>
+                <button className="btn btn-outline btn-sm" onClick={handleSummarize} disabled={summarizing}>
+                  {summarizing ? <><span className="spinner" /> Reading…</> : <><Icon name="sparkle" size={15} /> Explain in plain English</>}
+                </button>
+                <button className="btn btn-ghost btn-sm" onClick={resetDocument}>
+                  {usingTemplate ? 'Edit details' : 'Use a different file'}
+                </button>
+              </div>
+
+              <AiSummary summary={aiSummary} />
+
+              <div className="field">
+                <label className="label">Title</label>
+                <input className="input" value={form.title} placeholder="e.g. Website redesign for Bright Pixel"
+                  onChange={e => setForm(f => ({ ...f, title: e.target.value }))} />
+              </div>
+              <div className="field">
+                <label className="label">Short note (optional)</label>
+                <input className="input" value={form.description} placeholder="Anything the other person should know"
+                  onChange={e => setForm(f => ({ ...f, description: e.target.value }))} />
+                <p className="hint">The title and note are saved publicly on the blockchain, so keep personal details out of them.</p>
+              </div>
+              {errorBox}
+            </>
+          )}
+
+          <div className="row" style={{ gap: 10, marginTop: 8 }}>
+            <button className="btn btn-outline" onClick={() => setStep(1)} disabled={uploading}><Icon name="arrowLeft" size={16} /> Back</button>
+            <button className="btn btn-primary" style={{ flex: 1 }} onClick={() => { setError(null); setStep(3) }}
+              disabled={!documentReady || !form.title.trim()}>
+              Continue <Icon name="arrowRight" size={16} />
+            </button>
           </div>
         </div>
       )}
 
       {step === 3 && (
         <div className="card">
-          <p className="section-title">Who needs to sign?</p>
+          <p className="section-title">Who signs with you?</p>
 
-          {/* Mode switch */}
-          <div style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
-            {[
-              { id: 'invite', label: '🔗 Send invite link', hint: 'Recommended — no wallet address needed' },
-              { id: 'wallet', label: '👛 I know their wallet', hint: 'Registered business or wallet address' },
-            ].map(m => (
-              <button key={m.id} onClick={() => setPartyMode(m.id)}
-                style={{
-                  flex: 1, padding: '12px', borderRadius: '10px', cursor: 'pointer', textAlign: 'left',
-                  border: `1px solid ${partyMode === m.id ? 'var(--purple)' : 'var(--border)'}`,
-                  background: partyMode === m.id ? 'var(--purple-dim)' : 'transparent',
-                  color: partyMode === m.id ? 'var(--purple-bright)' : 'var(--text-muted)',
-                }}>
-                <div style={{ fontSize: '13px', fontWeight: '600' }}>{m.label}</div>
-                <div style={{ fontSize: '11px', marginTop: '4px', opacity: 0.8 }}>{m.hint}</div>
-              </button>
-            ))}
+          <div className="segmented">
+            <button className={`segment ${partyMode === 'invite' ? 'active' : ''}`} onClick={() => setPartyMode('invite')}>Send a link</button>
+            <button className={`segment ${partyMode === 'wallet' ? 'active' : ''}`} onClick={() => setPartyMode('wallet')}>Registered business</button>
           </div>
 
           {partyMode === 'invite' ? (
-            <div style={{ marginBottom: '16px' }}>
+            <div className="field">
               <label className="label">Their name</label>
               <input className="input" placeholder="e.g. Ram Kumar" value={form.partyBName}
                 onChange={e => setForm(f => ({ ...f, partyBName: e.target.value }))} />
-              <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '6px' }}>
-                You'll get a link to send them on WhatsApp or email. They sign in with Google and sign — no crypto needed.
-              </p>
+              <p className="hint">You'll get a link to send on WhatsApp or email. They sign in with Google or email — no crypto needed.</p>
             </div>
           ) : (
             <>
-              <div style={{ marginBottom: '16px' }}>
-                <label className="label">Search by business slug</label>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <input className="input" placeholder="e.g. nexatech2" value={searchSlug}
-                    onChange={e => setSearchSlug(e.target.value.toLowerCase())} style={{ flex: 1 }} />
-                  <button className="btn btn-outline" onClick={handleSearchBusiness} disabled={searching}>
-                    {searching ? '...' : 'Search'}
+              <div className="field">
+                <label className="label">Find a business on Unblink</label>
+                <div className="row" style={{ gap: 8 }}>
+                  <input className="input" placeholder="Business ID, e.g. nexatech" value={searchSlug}
+                    onChange={e => setSearchSlug(e.target.value.toLowerCase())}
+                    onKeyDown={e => e.key === 'Enter' && handleSearchBusiness()} />
+                  <button className="btn btn-outline" onClick={handleSearchBusiness} disabled={searching || !searchSlug}>
+                    {searching ? <span className="spinner" /> : 'Find'}
                   </button>
                 </div>
+                {foundBusiness && <div className="notice success"><Icon name="checkCircle" size={17} /><span>Found {foundBusiness.name}</span></div>}
+                {searchError && <div className="notice error"><Icon name="alert" size={17} /><span>{searchError}</span></div>}
               </div>
-
-              {foundBusiness && (
-                <div className="tx-status success" style={{ marginBottom: '16px' }}>
-                  <span>✅</span><span>Found: {foundBusiness.name}</span>
+              <div className="grid-2">
+                <div className="field">
+                  <label className="label">Name</label>
+                  <input className="input" placeholder="e.g. NexaTech Solutions" value={form.partyBName}
+                    onChange={e => setForm(f => ({ ...f, partyBName: e.target.value }))} />
                 </div>
-              )}
-
-              <div style={{ marginBottom: '12px' }}>
-                <label className="label">Wallet Address</label>
-                <input className="input" placeholder="0x..." value={form.partyBAddress}
-                  onChange={e => setForm(f => ({ ...f, partyBAddress: e.target.value }))} />
-              </div>
-
-              <div style={{ marginBottom: '16px' }}>
-                <label className="label">Name</label>
-                <input className="input" placeholder="e.g. John Doe" value={form.partyBName}
-                  onChange={e => setForm(f => ({ ...f, partyBName: e.target.value }))} />
+                <div className="field">
+                  <label className="label">Account address</label>
+                  <input className="input mono" placeholder="0x…" value={form.partyBAddress}
+                    onChange={e => setForm(f => ({ ...f, partyBAddress: e.target.value }))} />
+                </div>
               </div>
             </>
           )}
 
-          <div style={{ marginBottom: '16px' }}>
-            <label className="label">Agreement End Date</label>
-            <input className="input" type="date" value={form.endDate}
-              min={new Date(Date.now() + 86400000).toISOString().split('T')[0]}
+          <div className="field">
+            <label className="label">Agreement ends on</label>
+            <input className="input" type="date" value={form.endDate} min={minDate}
               onChange={e => setForm(f => ({ ...f, endDate: e.target.value }))} />
+            {usingTemplate && form.endDate && <p className="hint">Suggested from the template — change it if you need to.</p>}
           </div>
 
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button className="btn btn-outline" onClick={() => setStep(2)} style={{ flex: 1 }}>← Back</button>
-            <button className="btn btn-primary" style={{ flex: 2 }} onClick={() => setStep(4)}
-              disabled={
-                !form.endDate ||
-                (partyMode === 'invite' ? !form.partyBName.trim() : !form.partyBAddress.trim())
-              }>
-              Next →
+          <div className="row" style={{ gap: 10 }}>
+            <button className="btn btn-outline" onClick={() => setStep(2)}><Icon name="arrowLeft" size={16} /> Back</button>
+            <button className="btn btn-primary" style={{ flex: 1 }} onClick={() => setStep(4)}
+              disabled={!form.endDate || (partyMode === 'invite' ? !form.partyBName.trim() : !form.partyBAddress.trim())}>
+              Continue <Icon name="arrowRight" size={16} />
             </button>
           </div>
         </div>
@@ -441,58 +560,40 @@ function CreateAgreement() {
 
       {step === 4 && (
         <div className="card">
-          <p className="section-title">Review & Create</p>
+          <p className="section-title">Check and create</p>
+          <dl style={{ marginBottom: 18 }}>
+            {[
+              ['Agreement', form.title],
+              ['Type', typeInfo(agreementType).label],
+              ['Document', `${file?.name} · encrypted`],
+              ['Signing with', form.partyBName || form.partyBAddress],
+              ['How they join', partyMode === 'invite' ? 'Link you send them' : 'Their Unblink account'],
+              ['Ends on', form.endDate && new Date(`${form.endDate}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })],
+              ['Cost', 'Free'],
+            ].map(([k, v]) => (
+              <div key={k} className="kv"><dt>{k}</dt><dd>{v}</dd></div>
+            ))}
+          </dl>
 
-          {[
-            { label: 'Type', value: AGREEMENT_TYPES.find(t => t.id === agreementType)?.label },
-            { label: 'Title', value: form.title },
-            { label: 'Document', value: `${uploadedCID.slice(0, 16)}... (IPFS)` },
-            { label: 'Counterparty', value: form.partyBName || form.partyBAddress },
-            { label: 'How they join', value: partyMode === 'invite' ? 'Invite link' : 'Wallet address' },
-            { label: 'Expires', value: form.endDate },
-            { label: 'Gas fee', value: 'Free — sponsored by LexChain' },
-          ].map(({ label, value }) => (
-            <div key={label} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px' }}>
-              <span style={{ fontSize: '13px', color: 'var(--text-muted)' }}>{label}</span>
-              <span style={{ fontSize: '13px', color: 'var(--text-dim)', maxWidth: '220px', textAlign: 'right' }}>{value}</span>
-            </div>
-          ))}
-
-          <div className="divider" />
-
-          <label style={{
-            display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer',
-            padding: '12px', borderRadius: '10px', marginBottom: '16px',
-            border: `1px solid ${signNow ? 'rgba(139,92,246,0.4)' : 'var(--border)'}`,
-            background: signNow ? 'var(--purple-dim)' : 'transparent',
-          }}>
-            <input type="checkbox" checked={signNow} onChange={e => setSignNow(e.target.checked)}
-              style={{ marginTop: '3px', accentColor: '#8b5cf6' }} />
+          <label className={`check-row ${signNow ? 'on' : ''}`} style={{ marginBottom: 16 }}>
+            <input type="checkbox" checked={signNow} onChange={e => setSignNow(e.target.checked)} />
             <span>
-              <span style={{ fontSize: '13px', fontWeight: '600', display: 'block' }}>Sign now as Party A</span>
-              <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                Uncheck to create it as a draft for review — you can sign later from the agreement page.
-              </span>
+              <span style={{ fontWeight: 600, display: 'block' }}>Sign it now</span>
+              <span className="small muted">Untick to send it for review first. You can sign later from the agreement page.</span>
             </span>
           </label>
 
-          {error && (
-            <div className="tx-status error" style={{ marginBottom: '12px' }}>
-              <span>❌</span>
-              <span style={{ fontSize: '12px', wordBreak: 'break-word' }}>{error}</span>
-            </div>
-          )}
+          {errorBox}
 
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button className="btn btn-outline" onClick={() => setStep(3)} style={{ flex: 1 }} disabled={isPending}>← Back</button>
-            <button className="btn btn-primary" style={{ flex: 2 }} onClick={handleCreate} disabled={isPending || !ready}>
-              {!ready
-                ? <span className="pulse">⏳ Preparing wallet...</span>
-                : isPending
-                  ? <span className="pulse">⏳ Creating on blockchain...</span>
-                  : signNow ? '⚡ Create & Sign' : '⚡ Create Agreement'}
+          <div className="row" style={{ gap: 10 }}>
+            <button className="btn btn-outline" onClick={() => setStep(3)} disabled={isPending}><Icon name="arrowLeft" size={16} /> Back</button>
+            <button className="btn btn-primary" style={{ flex: 1 }} onClick={handleCreate} disabled={isPending || !ready}>
+              {!ready ? <><span className="spinner" /> Setting up your account…</>
+                : isPending ? <><span className="spinner" /> Recording on the blockchain…</>
+                : signNow ? <><Icon name="pen" size={16} /> Create and sign</> : 'Create agreement'}
             </button>
           </div>
+          <p className="hint" style={{ textAlign: 'center' }}>Network fees are covered by Unblink.</p>
         </div>
       )}
     </div>

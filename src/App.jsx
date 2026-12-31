@@ -1,149 +1,118 @@
-import { useState } from 'react'
 import { usePrivy } from '@privy-io/react-auth'
 import { Routes, Route, useNavigate, useLocation } from 'react-router-dom'
 import RegisterBusiness from './components/RegisterBusiness'
 import CreateAgreement from './components/CreateAgreement'
 import AgreementsList from './components/AgreementsList'
 import AgreementView from './components/AgreementView'
-import { useLexWallet } from './useLexWallet'
+import Landing from './components/Landing'
+import Icon, { Logo } from './components/Icon'
 import './index.css'
+
+const NAV = [
+  { path: '/', label: 'Agreements', icon: 'list' },
+  { path: '/create', label: 'New agreement', short: 'New', icon: 'plus' },
+  { path: '/business', label: 'Business profile', short: 'Business', icon: 'building' },
+]
+
+function isActive(item, pathname) {
+  return item.path === '/' ? pathname === '/' : pathname.startsWith(item.path)
+}
 
 function Header() {
   const { login, logout, authenticated, user } = usePrivy()
-  const { address } = useLexWallet()
   const navigate = useNavigate()
-  const [copied, setCopied] = useState(false)
-
-  const displayName = user?.email?.address || user?.google?.email || ''
-
-  const copyAddress = () => {
-    if (!address) return
-    navigator.clipboard.writeText(address)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
-  }
+  const { pathname } = useLocation()
+  const email = user?.email?.address || user?.google?.email || ''
 
   return (
-    <div className="header">
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
-        <div style={{ cursor: 'pointer' }} onClick={() => navigate('/')}>
-          <h1>⚡ LexChain</h1>
-          <p>Agreements on Blockchain — If anyone changes, everyone knows.</p>
-        </div>
+    <header className="header">
+      <div className="header-inner">
+        <button className="brand" onClick={() => navigate('/')} aria-label="Unblink home">
+          <Logo />
+          <span className="brand-name">Unblink</span>
+        </button>
+
+        {authenticated && (
+          <nav className="nav" aria-label="Main">
+            {NAV.map(item => (
+              <button key={item.path} className={`nav-link ${isActive(item, pathname) ? 'active' : ''}`}
+                onClick={() => navigate(item.path)}>
+                <Icon name={item.icon} size={16} /> {item.label}
+              </button>
+            ))}
+          </nav>
+        )}
+
         {authenticated ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <div style={{ textAlign: 'right' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', justifyContent: 'flex-end' }}>
-                <span className="glow-dot"></span>
-                <span style={{ fontSize: '12px', color: 'var(--text-dim)' }}>{displayName}</span>
-              </div>
-              {address && (
-                <span
-                  onClick={copyAddress}
-                  title="Click to copy"
-                  style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'monospace', cursor: 'pointer' }}
-                >
-                  {copied ? 'Copied!' : `${address.slice(0, 8)}...${address.slice(-6)}`}
-                </span>
-              )}
-            </div>
-            <button className="btn btn-danger" style={{ padding: '6px 12px', fontSize: '12px' }} onClick={logout}>
-              Sign out
+          <div className="account">
+            <span className="account-email" title={email}>{email}</span>
+            <button className="btn btn-ghost btn-sm" onClick={logout} title="Sign out">
+              <Icon name="logout" size={16} /> <span className="hide-sm">Sign out</span>
             </button>
           </div>
         ) : (
-          <button className="btn btn-primary" onClick={login}>Get Started</button>
+          <button className="btn btn-primary btn-sm" onClick={login}>Sign in</button>
         )}
       </div>
-    </div>
+    </header>
   )
 }
 
-function Welcome() {
-  const { login } = usePrivy()
+function BottomNav() {
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
   return (
-    <div className="empty-state">
-      <div className="icon">⚡</div>
-      <p style={{ fontSize: '22px', fontWeight: '700', color: 'var(--text)', marginBottom: '8px' }}>
-        Welcome to LexChain
-      </p>
-      <p style={{ marginBottom: '8px', color: 'var(--text-dim)' }}>
-        Agreements on Blockchain — If anyone changes, everyone knows.
-      </p>
-      <p style={{ marginBottom: '24px', fontSize: '13px', color: 'var(--text-muted)' }}>
-        Rental agreements · Employment contracts · NDAs · T&Cs · Insurance policies
-      </p>
-      <button className="btn btn-primary" style={{ padding: '12px 32px', fontSize: '15px' }} onClick={login}>
-        Get Started — it's free
-      </button>
-      <p style={{ marginTop: '16px', fontSize: '12px', color: 'var(--text-muted)' }}>
-        Sign in with Google, email or wallet · No crypto needed · Running on Base
-      </p>
-    </div>
+    <nav className="bottom-nav" aria-label="Main">
+      {NAV.map(item => (
+        <button key={item.path} className={`bottom-link ${isActive(item, pathname) ? 'active' : ''}`}
+          onClick={() => navigate(item.path)}>
+          <Icon name={item.icon} size={22} />
+          {item.short || item.label}
+        </button>
+      ))}
+    </nav>
   )
 }
 
 function SignInForAgreement() {
   const { login } = usePrivy()
   return (
-    <div className="card" style={{ maxWidth: '420px', margin: '40px auto', textAlign: 'center' }}>
-      <p style={{ fontSize: '32px', marginBottom: '16px' }}>📄</p>
-      <p style={{ fontSize: '18px', fontWeight: '700', marginBottom: '8px' }}>You've been sent an agreement</p>
-      <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '24px' }}>
-        Sign in to review and sign it. No crypto or fees needed.
+    <div className="card" style={{ maxWidth: 440, margin: '48px auto', textAlign: 'center', padding: 32 }}>
+      <div className="empty-state" style={{ padding: 0 }}>
+        <div className="icon"><Icon name="file" size={26} /></div>
+      </div>
+      <h1 className="page-title" style={{ fontSize: 24 }}>You've been sent an agreement</h1>
+      <p className="muted" style={{ margin: '10px 0 24px' }}>
+        Sign in with Google or email to read it and sign. It's free, and you don't need crypto or an app.
       </p>
-      <button className="btn btn-primary" style={{ width: '100%' }} onClick={login}>
-        Sign in to Continue
-      </button>
+      <button className="btn btn-primary btn-lg btn-block" onClick={login}>Sign in to continue</button>
     </div>
   )
 }
 
 function App() {
-  const { authenticated, ready } = usePrivy()
-  const navigate = useNavigate()
-  const location = useLocation()
-
-  const isAgreementPage = location.pathname.startsWith('/agreement/')
-
-  const activeTab =
-    location.pathname.startsWith('/create') ? 'create'
-    : location.pathname.startsWith('/business') ? 'business'
-    : location.pathname === '/' ? 'agreements'
-    : ''
+  const { authenticated, ready, login } = usePrivy()
+  const { pathname } = useLocation()
+  const isAgreementPage = pathname.startsWith('/agreement/')
 
   if (!ready) {
     return (
-      <div className="empty-state" style={{ paddingTop: '120px' }}>
-        <p className="pulse">Loading LexChain...</p>
+      <div className="empty-state" style={{ paddingTop: 140 }}>
+        <Logo size={40} />
+        <p className="pulse" style={{ marginTop: 14 }}>Loading Unblink…</p>
       </div>
     )
   }
 
+  const showLanding = !authenticated && !isAgreementPage
+
   return (
     <div>
       <Header />
-      <p style={{ color: 'red', padding: '8px 24px', fontFamily: 'monospace' }}>
-        
-      </p>
 
-      {authenticated && !isAgreementPage && (
-        <div className="tabs">
-          <button className={`tab ${activeTab === 'agreements' ? 'active' : ''}`} onClick={() => navigate('/')}>
-            My Agreements
-          </button>
-          <button className={`tab ${activeTab === 'create' ? 'active' : ''}`} onClick={() => navigate('/create')}>
-            + Create
-          </button>
-          <button className={`tab ${activeTab === 'business' ? 'active' : ''}`} onClick={() => navigate('/business')}>
-            Business Profile
-          </button>
-        </div>
-      )}
-
-      <div className="content">
+      <main className={`content ${showLanding ? 'wide' : ''}`}>
         {!authenticated ? (
-          isAgreementPage ? <SignInForAgreement /> : <Welcome />
+          isAgreementPage ? <SignInForAgreement /> : <Landing onStart={login} />
         ) : (
           <Routes>
             <Route path="/" element={<AgreementsList />} />
@@ -153,7 +122,9 @@ function App() {
             <Route path="*" element={<AgreementsList />} />
           </Routes>
         )}
-      </div>
+      </main>
+
+      {authenticated && <BottomNav />}
     </div>
   )
 }

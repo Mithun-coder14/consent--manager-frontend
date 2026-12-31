@@ -1,22 +1,10 @@
 import { useReadContract } from 'wagmi'
 import { useNavigate } from 'react-router-dom'
+import { zeroAddress } from 'viem'
 import { AGREEMENT_REGISTRY_ADDRESS, AGREEMENT_REGISTRY_ABI } from '../contracts/config'
 import { useLexWallet } from '../useLexWallet'
-
-const STATUS_MAP = {
-  0: { label: 'Draft', class: 'badge-purple' },
-  1: { label: 'Pending', class: 'badge-amber' },
-  2: { label: 'Active', class: 'badge-green' },
-  3: { label: 'Expired', class: 'badge-red' },
-  4: { label: 'Declined', class: 'badge-red' },
-  5: { label: 'Cancelled', class: 'badge-red' },
-}
-
-const TYPE_ICONS = {
-  tandc: '📋', rental: '🏠', employment: '💼',
-  nda: '🔒', freelance: '💻', insurance: '🛡️',
-  lease: '🔑', partnership: '🤝',
-}
+import { typeInfo, STATUS, formatDate } from '../agreementTypes'
+import Icon from './Icon'
 
 function AgreementCard({ agreementId, currentAddress, onClick }) {
   const { data: agreement } = useReadContract({
@@ -27,45 +15,42 @@ function AgreementCard({ agreementId, currentAddress, onClick }) {
   })
 
   if (!agreement) return (
-    <div className="card" style={{ opacity: 0.5, marginBottom: '12px' }}>
-      <p style={{ fontSize: '13px', color: 'var(--text-muted)' }} className="pulse">Loading...</p>
+    <div className="card" style={{ padding: 18 }}>
+      <div className="row">
+        <div className="type-tile pulse" />
+        <div className="pulse muted small">Loading…</div>
+      </div>
     </div>
   )
 
   const status = Number(agreement.status)
-  const isPartyA = agreement.partyA?.toLowerCase() === currentAddress?.toLowerCase()
-  const isPartyB = agreement.partyB?.toLowerCase() === currentAddress?.toLowerCase()
-  const needsMySignature = status === 1 && (
-    (isPartyA && !agreement.signedByA) || (isPartyB && !agreement.signedByB)
-  )
-  const endDate = new Date(Number(agreement.endDate) * 1000).toLocaleDateString()
+  const me = currentAddress?.toLowerCase()
+  const isPartyA = agreement.partyA?.toLowerCase() === me
+  const isPartyB = agreement.partyB?.toLowerCase() === me
+  const needsMe = status === 1 && ((isPartyA && !agreement.signedByA) || (isPartyB && !agreement.signedByB))
+  const waitingForInvite = status === 1 && agreement.partyB?.toLowerCase() === zeroAddress
+  const type = typeInfo(agreement.agreementType)
+  const other = isPartyA ? (agreement.partyBName || 'Invited person') : agreement.partyAName
+  const signedCount = Number(agreement.signedByA) + Number(agreement.signedByB)
 
   return (
-    <div className="card" style={{ cursor: 'pointer', marginBottom: '12px' }} onClick={onClick}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <span style={{ fontSize: '24px' }}>{TYPE_ICONS[agreement.agreementType] || '📄'}</span>
-          <div>
-            <p style={{ fontWeight: '600', fontSize: '14px' }}>{agreement.title}</p>
-            <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
-              {isPartyA ? `With: ${agreement.partyBName}` : `From: ${agreement.partyAName}`}
-            </p>
-            <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '2px' }}>
-              Expires: {endDate}
-            </p>
-          </div>
-        </div>
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '6px' }}>
-          <span className={`badge ${STATUS_MAP[status]?.class}`}>{STATUS_MAP[status]?.label}</span>
-          {needsMySignature && <span className="badge badge-purple">✍️ Needs your signature</span>}
-          <div style={{ display: 'flex', gap: '6px' }}>
-            <span style={{ fontSize: '10px', color: agreement.signedByA ? 'var(--green)' : 'var(--amber)' }}>
-              {agreement.signedByA ? '✓A' : '○A'}
-            </span>
-            <span style={{ fontSize: '10px', color: agreement.signedByB ? 'var(--green)' : 'var(--amber)' }}>
-              {agreement.signedByB ? '✓B' : '○B'}
+    <div className="card card-link" style={{ padding: 18 }} onClick={onClick}
+      role="button" tabIndex={0} onKeyDown={e => e.key === 'Enter' && onClick()}>
+      <div className="row" style={{ alignItems: 'flex-start' }}>
+        <div className="type-tile"><Icon name={type.icon} /></div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div className="row-between" style={{ alignItems: 'flex-start', flexWrap: 'wrap', gap: 6 }}>
+            <p style={{ fontWeight: 600, fontSize: 15.5, overflowWrap: 'anywhere', flex: '1 1 200px' }}>{agreement.title}</p>
+            <span className={`badge ${needsMe ? 'badge-accent' : STATUS[status]?.badge}`}>
+              {needsMe ? 'Needs your signature' : STATUS[status]?.label}
             </span>
           </div>
+          <p className="small muted" style={{ marginTop: 3 }}>
+            {type.label} · {isPartyA ? 'with' : 'from'} {other}
+          </p>
+          <p className="tiny muted" style={{ marginTop: 6 }}>
+            {waitingForInvite ? 'Invite not opened yet' : `${signedCount} of 2 signed`} · Ends {formatDate(agreement.endDate)}
+          </p>
         </div>
       </div>
     </div>
@@ -84,37 +69,50 @@ function AgreementsList() {
     query: { enabled: !!address },
   })
 
+  const header = (
+    <div className="row-between" style={{ marginBottom: 22 }}>
+      <div>
+        <h1 className="page-title">Your agreements</h1>
+        <p className="page-sub">Everything you've signed or sent, in one place.</p>
+      </div>
+      <button className="btn btn-primary" onClick={() => navigate('/create')}>
+        <Icon name="plus" size={17} /> New
+      </button>
+    </div>
+  )
+
   if (!ready || isLoading) return (
-    <div className="empty-state">
-      <p className="pulse" style={{ fontSize: '14px' }}>Loading agreements...</p>
+    <div>
+      {header}
+      <div className="empty-state"><p className="pulse">Loading your agreements…</p></div>
     </div>
   )
 
   if (!agreementIds || agreementIds.length === 0) return (
-    <div className="empty-state">
-      <div className="icon">📄</div>
-      <p style={{ fontSize: '16px', fontWeight: '600', color: 'var(--text)', marginBottom: '8px' }}>
-        No agreements yet
-      </p>
-      <p style={{ marginBottom: '20px' }}>
-        Create your first agreement, or open a link someone shared with you.
-      </p>
-      <button className="btn btn-primary" onClick={() => navigate('/create')}>+ Create Agreement</button>
+    <div>
+      {header}
+      <div className="card empty-state">
+        <div className="icon"><Icon name="file" size={26} /></div>
+        <p style={{ fontSize: 17, fontWeight: 600, color: 'var(--text)', marginBottom: 6 }}>No agreements yet</p>
+        <p style={{ marginBottom: 22 }}>
+          Start from a template for freelance work, an NDA, a loan or a PG stay — or upload your own document.
+        </p>
+        <button className="btn btn-primary" onClick={() => navigate('/create')}>
+          <Icon name="plus" size={17} /> Create an agreement
+        </button>
+      </div>
     </div>
   )
 
   return (
     <div>
-      <p className="section-title" style={{ marginBottom: '16px' }}>
-        {agreementIds.length} Agreement{agreementIds.length !== 1 ? 's' : ''}
+      {header}
+      <p className="section-title">
+        {agreementIds.length} agreement{agreementIds.length !== 1 ? 's' : ''}
       </p>
       {[...agreementIds].reverse().map(id => (
-        <AgreementCard
-          key={id}
-          agreementId={id}
-          currentAddress={address}
-          onClick={() => navigate(`/agreement/${id}`)}
-        />
+        <AgreementCard key={id} agreementId={id} currentAddress={address}
+          onClick={() => navigate(`/agreement/${id}`)} />
       ))}
     </div>
   )

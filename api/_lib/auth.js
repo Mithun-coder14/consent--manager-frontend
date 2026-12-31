@@ -2,9 +2,13 @@ import { PrivyClient } from '@privy-io/server-auth'
 
 export const privy = new PrivyClient(process.env.PRIVY_APP_ID, process.env.PRIVY_APP_SECRET)
 
-export async function requireUser(req, res) {
+function bearerToken(req) {
   const header = req.headers.authorization || ''
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null
+  return header.startsWith('Bearer ') ? header.slice(7) : null
+}
+
+export async function requireUser(req, res) {
+  const token = bearerToken(req)
 
   if (!token) {
     res.status(401).json({ error: 'Please sign in to continue.' })
@@ -14,6 +18,17 @@ export async function requireUser(req, res) {
     return await privy.verifyAuthToken(token)
   } catch {
     res.status(401).json({ error: 'Your session has expired. Please sign in again.' })
+    return null
+  }
+}
+
+// Like requireUser, but returns null instead of failing when there is no valid session
+export async function optionalUser(req) {
+  const token = bearerToken(req)
+  if (!token) return null
+  try {
+    return await privy.verifyAuthToken(token)
+  } catch {
     return null
   }
 }

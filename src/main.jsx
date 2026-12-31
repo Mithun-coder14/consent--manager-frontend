@@ -19,6 +19,12 @@ const config = createConfig({
 
 const queryClient = new QueryClient()
 
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => { /* app still works without it */ })
+  })
+}
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <BrowserRouter>
@@ -27,8 +33,9 @@ createRoot(document.getElementById('root')).render(
         config={{
           loginMethods: ['email', 'google', 'wallet'],
           appearance: {
-            theme: 'dark',
-            accentColor: '#8b5cf6',
+            theme: 'light',
+            accentColor: '#0f6e56',
+            landingHeader: 'Sign in to Unblink',
           },
           defaultChain: base,
           supportedChains: [base],
