@@ -1,12 +1,17 @@
 import { usePrivy } from '@privy-io/react-auth'
 import { Routes, Route, useNavigate, useLocation } from 'react-router-dom'
-import RegisterBusiness from './components/RegisterBusiness'
-import CreateAgreement from './components/CreateAgreement'
-import AgreementsList from './components/AgreementsList'
-import AgreementView from './components/AgreementView'
+import { lazy, Suspense } from 'react'
 import Landing from './components/Landing'
 import Icon, { Logo } from './components/Icon'
 import './index.css'
+
+// Each screen loads only when it's opened, so the first page appears faster
+const AgreementsList = lazy(() => import('./components/AgreementsList'))
+const CreateAgreement = lazy(() => import('./components/CreateAgreement'))
+const AgreementView = lazy(() => import('./components/AgreementView'))
+const RegisterBusiness = lazy(() => import('./components/RegisterBusiness'))
+
+const screenFallback = <div className="empty-state"><p className="pulse">Loading…</p></div>
 
 const NAV = [
   { path: '/', label: 'Agreements', icon: 'list' },
@@ -114,6 +119,7 @@ function App() {
         {!authenticated ? (
           isAgreementPage ? <SignInForAgreement /> : <Landing onStart={login} />
         ) : (
+          <Suspense fallback={screenFallback}>
           <Routes>
             <Route path="/" element={<AgreementsList />} />
             <Route path="/create" element={<CreateAgreement />} />
@@ -121,6 +127,7 @@ function App() {
             <Route path="/agreement/:id" element={<AgreementView />} />
             <Route path="*" element={<AgreementsList />} />
           </Routes>
+          </Suspense>
         )}
       </main>
 

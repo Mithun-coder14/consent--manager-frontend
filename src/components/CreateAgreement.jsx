@@ -7,10 +7,8 @@ import { AGREEMENT_REGISTRY_ADDRESS, AGREEMENT_REGISTRY_ABI } from '../contracts
 import { uploadDocument, generateContentHash, MAX_DOCUMENT_BYTES } from '../pinata'
 import { summarizeTandC } from '../groq'
 import { useLexWallet, publicClient } from '../useLexWallet'
-import { extractText } from '../extractText'
 import { AGREEMENT_TYPES, typeInfo } from '../agreementTypes'
 import { TEMPLATES, emptyValues, validateValues } from '../templates'
-import { makeAgreementPdf } from '../makePdf'
 import Icon from './Icon'
 import AiSummary from './AiSummary'
 import { emailEnabled, emailInvite } from '../notify'
@@ -189,6 +187,7 @@ function CreateAgreement() {
     const parties = TEMPLATE_PARTIES[template.id]
     const otherName = templateValues[parties[myRole === 0 ? 1 : 0][0]]
     const title = template.title(templateValues)
+    const { makeAgreementPdf } = await import('../makePdf')
     const pdf = await makeAgreementPdf(template.build(templateValues), `${fileSlug(title)}.pdf`)
 
     if (await storeDocument(pdf)) {
@@ -205,7 +204,7 @@ function CreateAgreement() {
     if (!file) return
     setSummarizing(true)
     try {
-      const text = await extractText(await file.arrayBuffer())
+      const text = await (await import('../extractText')).extractText(await file.arrayBuffer())
       setAiSummary(await summarizeTandC(text))
     } catch (err) {
       setError('AI summary failed: ' + err.message)

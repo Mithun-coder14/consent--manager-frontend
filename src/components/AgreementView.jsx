@@ -7,7 +7,6 @@ import { AGREEMENT_REGISTRY_ADDRESS, AGREEMENT_REGISTRY_ABI } from '../contracts
 import { summarizeTandC } from '../groq'
 import { useLexWallet, publicClient } from '../useLexWallet'
 import { fetchDocument, detectMimeType } from '../pinata'
-import { extractText } from '../extractText'
 import { typeInfo, STATUS, formatDate } from '../agreementTypes'
 import Icon from './Icon'
 import AiSummary from './AiSummary'
@@ -86,7 +85,7 @@ function AgreementView({ agreementId: propId }) {
     try {
       const loaded = await loadDocument()
       if (!loaded) return
-      setAiSummary(await summarizeTandC(await extractText(loaded.bytes.slice(0))))
+      setAiSummary(await summarizeTandC(await (await import('../extractText')).extractText(loaded.bytes.slice(0))))
     } catch (err) {
       setDocError('Could not summarise: ' + err.message)
     } finally {

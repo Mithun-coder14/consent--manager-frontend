@@ -11,10 +11,15 @@ import './index.css'
 import App from './App.jsx'
 import { ErrorBoundary, StartupError } from './components/StartupError.jsx'
 
+// Set VITE_BASE_RPC_URL to a dedicated Base endpoint (Alchemy, QuickNode, Coinbase CDP) for faster reads
+const rpcUrl = import.meta.env.VITE_BASE_RPC_URL || undefined
+
 const config = createConfig({
   chains: [base],
+  // Many getAgreement reads on one screen go out as a single request
+  batch: { multicall: true },
   transports: {
-    [base.id]: http(),
+    [base.id]: http(rpcUrl, { batch: true }),
   },
 })
 

@@ -4,7 +4,7 @@ import { base } from 'viem/chains'
 
 export const publicClient = createPublicClient({
   chain: base,
-  transport: http('https://mainnet.base.org'),
+  transport: http(import.meta.env.VITE_BASE_RPC_URL || 'https://mainnet.base.org'),
 })
 
 export function useLexWallet() {
