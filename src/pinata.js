@@ -24,7 +24,7 @@ export async function uploadDocument(file) {
 export const uploadToPinata = uploadDocument
 
 function inviteViewMessage(agreementId, timestamp) {
-  return `Unblink document access\nAgreement: ${agreementId.toLowerCase()}\nTime: ${timestamp}`
+  return `Smarantic document access\nAgreement: ${agreementId.toLowerCase()}\nTime: ${timestamp}`
 }
 
 // Fetches and decrypts an agreement's document. Works for signed-in parties,

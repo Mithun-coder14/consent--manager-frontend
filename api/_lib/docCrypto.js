@@ -49,7 +49,7 @@ export function sha256Hex(bytes) {
 
 // Message an invite-link holder signs (with the invite key) to read the document before joining
 export function inviteViewMessage(agreementId, timestamp) {
-  return `Unblink document access\nAgreement: ${agreementId.toLowerCase()}\nTime: ${timestamp}`
+  return `Smarantic document access\nAgreement: ${agreementId.toLowerCase()}\nTime: ${timestamp}`
 }
 
 export function viewAccessMessage(agreementId, kind, index) {

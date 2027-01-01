@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useReadContract } from 'wagmi'
 import { encodeFunctionData, parseEventLogs, zeroAddress } from 'viem'
@@ -13,6 +13,7 @@ import { TEMPLATES, emptyValues, validateValues } from '../templates'
 import { makeAgreementPdf } from '../makePdf'
 import Icon from './Icon'
 import AiSummary from './AiSummary'
+import { emailEnabled, emailInvite } from '../notify'
 
 const ZERO_BYTES32 = '0x0000000000000000000000000000000000000000000000000000000000000000'
 const STEP_LABELS = ['Type', 'Document', 'Other person', 'Review']
@@ -100,6 +101,25 @@ function CreateAgreement() {
   const [error, setError] = useState(null)
   const [created, setCreated] = useState(null) // { id, link, isInvite, txHash }
   const [linkCopied, setLinkCopied] = useState(false)
+  const [canEmail, setCanEmail] = useState(false)
+  const [inviteEmail, setInviteEmail] = useState('')
+  const [emailState, setEmailState] = useState({ sending: false, sent: false, error: null })
+
+  useEffect(() => {
+    let active = true
+    emailEnabled().then(on => active && setCanEmail(on))
+    return () => { active = false }
+  }, [])
+
+  const sendInviteEmail = async () => {
+    setEmailState({ sending: true, sent: false, error: null })
+    try {
+      await emailInvite(created.id, inviteEmail.trim(), created.link)
+      setEmailState({ sending: false, sent: true, error: null })
+    } catch (err) {
+      setEmailState({ sending: false, sent: false, error: err.message })
+    }
+  }
 
   const template = TEMPLATES.find(t => t.agreementType === agreementType)
   const usingTemplate = !!template && docMode === 'template'
@@ -303,7 +323,7 @@ function CreateAgreement() {
 
   // ============ SUCCESS ============
   if (created) {
-    const whatsapp = `https://wa.me/?text=${encodeURIComponent(`Hi ${form.partyBName}, please review and sign "${form.title}" on Unblink: ${created.link}`)}`
+    const whatsapp = `https://wa.me/?text=${encodeURIComponent(`Hi ${form.partyBName}, please review and sign "${form.title}" on Smarantic: ${created.link}`)}`
     return (
       <div className="card" style={{ padding: 30 }}>
         <div style={{ textAlign: 'center', marginBottom: 22 }}>
@@ -326,6 +346,20 @@ function CreateAgreement() {
             <Icon name="whatsapp" size={16} /> Send on WhatsApp
           </a>
         </div>
+
+        {created.isInvite && canEmail && (
+          <div className="field">
+            <label className="label">Or email it to {form.partyBName}</label>
+            <div className="row" style={{ gap: 8 }}>
+              <input className="input" type="email" placeholder="their@email.com" value={inviteEmail}
+                onChange={e => { setInviteEmail(e.target.value); setEmailState({ sending: false, sent: false, error: null }) }} />
+              <button className="btn btn-outline" onClick={sendInviteEmail} disabled={!inviteEmail.trim() || emailState.sending || emailState.sent}>
+                {emailState.sending ? <span className="spinner" /> : emailState.sent ? <><Icon name="check" size={15} /> Sent</> : 'Send'}
+              </button>
+            </div>
+            {emailState.error && <div className="notice error"><Icon name="alert" size={17} /><span>{emailState.error}</span></div>}
+          </div>
+        )}
 
         {created.isInvite && (
           <div className="notice info" style={{ marginBottom: 18 }}>
@@ -514,7 +548,7 @@ function CreateAgreement() {
           ) : (
             <>
               <div className="field">
-                <label className="label">Find a business on Unblink</label>
+                <label className="label">Find a business on Smarantic</label>
                 <div className="row" style={{ gap: 8 }}>
                   <input className="input" placeholder="Business ID, e.g. nexatech" value={searchSlug}
                     onChange={e => setSearchSlug(e.target.value.toLowerCase())}
@@ -567,7 +601,7 @@ function CreateAgreement() {
               ['Type', typeInfo(agreementType).label],
               ['Document', `${file?.name} · encrypted`],
               ['Signing with', form.partyBName || form.partyBAddress],
-              ['How they join', partyMode === 'invite' ? 'Link you send them' : 'Their Unblink account'],
+              ['How they join', partyMode === 'invite' ? 'Link you send them' : 'Their Smarantic account'],
               ['Ends on', form.endDate && new Date(`${form.endDate}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })],
               ['Cost', 'Free'],
             ].map(([k, v]) => (
@@ -593,7 +627,7 @@ function CreateAgreement() {
                 : signNow ? <><Icon name="pen" size={16} /> Create and sign</> : 'Create agreement'}
             </button>
           </div>
-          <p className="hint" style={{ textAlign: 'center' }}>Network fees are covered by Unblink.</p>
+          <p className="hint" style={{ textAlign: 'center' }}>Network fees are covered by Smarantic.</p>
         </div>
       )}
     </div>

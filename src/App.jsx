@@ -27,9 +27,9 @@ function Header() {
   return (
     <header className="header">
       <div className="header-inner">
-        <button className="brand" onClick={() => navigate('/')} aria-label="Unblink home">
+        <button className="brand" onClick={() => navigate('/')} aria-label="Smarantic home">
           <Logo />
-          <span className="brand-name">Unblink</span>
+          <span className="brand-name">Smarantic</span>
         </button>
 
         {authenticated && (
@@ -99,7 +99,7 @@ function App() {
     return (
       <div className="empty-state" style={{ paddingTop: 140 }}>
         <Logo size={40} />
-        <p className="pulse" style={{ marginTop: 14 }}>Loading Unblink…</p>
+        <p className="pulse" style={{ marginTop: 14 }}>Loading Smarantic…</p>
       </div>
     )
   }

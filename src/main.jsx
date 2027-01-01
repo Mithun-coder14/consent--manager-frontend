@@ -35,7 +35,7 @@ createRoot(document.getElementById('root')).render(
           appearance: {
             theme: 'light',
             accentColor: '#0f6e56',
-            landingHeader: 'Sign in to Unblink',
+            landingHeader: 'Sign in to Smarantic',
           },
           defaultChain: base,
           supportedChains: [base],

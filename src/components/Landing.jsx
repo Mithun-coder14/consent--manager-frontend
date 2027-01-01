@@ -17,27 +17,27 @@ const USES = [
 
 const TRUST = [
   { icon: 'lock', title: 'Private documents', text: 'Files are encrypted before they leave our server. Only the people signing can open them.' },
-  { icon: 'shield', title: 'Proof that outlives us', text: 'The signing record lives on the Base blockchain, not in our database. It can be checked even if Unblink disappears.' },
+  { icon: 'shield', title: 'Proof that outlives us', text: 'The signing record lives on the Base blockchain, not in our database. It can be checked even if Smarantic disappears.' },
   { icon: 'sparkle', title: 'Plain-language summary', text: 'AI explains every agreement in simple English and points out the clauses worth a second look.' },
   { icon: 'checkCircle', title: 'Free to sign', text: 'We cover the network fees. Nobody needs crypto or a wallet.' },
 ]
 
 const FAQ = [
   {
-    q: 'Is an agreement signed on Unblink legally valid?',
-    a: 'In India, a contract between two private parties generally does not need a particular type of signature to be valid. Unblink gives you strong evidence of who agreed to what, and when. Aadhaar eSign, which carries extra legal weight under the IT Act, is on the way. Documents that the law says must be stamped or registered — property sales, powers of attorney, leases of 12 months or more — still need those steps.',
+    q: 'Is an agreement signed on Smarantic legally valid?',
+    a: 'In India, a contract between two private parties generally does not need a particular type of signature to be valid. Smarantic gives you strong evidence of who agreed to what, and when. Aadhaar eSign, which carries extra legal weight under the IT Act, is on the way. Documents that the law says must be stamped or registered — property sales, powers of attorney, leases of 12 months or more — still need those steps.',
   },
   {
     q: 'Who can see my document?',
     a: 'Only the two people signing it. Documents are encrypted before they are stored, and the blockchain holds only a fingerprint of the file — never the file or your personal details.',
   },
   {
-    q: 'What happens if Unblink shuts down?',
+    q: 'What happens if Smarantic shuts down?',
     a: 'Your signing record stays on the public Base blockchain. With your copy of the document, anyone can recompute its fingerprint and check that it matches what both of you signed.',
   },
   {
     q: 'Do I need crypto, a wallet or an app?',
-    a: 'No. You sign in with Google or email, and an account is set up for you in the background. You can add Unblink to your home screen like an app.',
+    a: 'No. You sign in with Google or email, and an account is set up for you in the background. You can add Smarantic to your home screen like an app.',
   },
   {
     q: 'Are the templates legal advice?',
@@ -53,7 +53,7 @@ export default function Landing({ onStart }) {
           <span className="eyebrow"><Icon name="shield" size={15} /> Free for freelancers and small businesses</span>
           <h1>Sign any agreement in minutes. <em>Prove it forever.</em></h1>
           <p className="hero-sub">
-            Unblink turns a deal into a tamper-proof record that both sides can check — without trusting anyone, including us.
+            Smarantic turns a deal into a tamper-proof record that both sides can check — without trusting anyone, including us.
           </p>
           <div className="hero-actions">
             <button className="btn btn-primary btn-lg" onClick={onStart}>
@@ -144,7 +144,7 @@ export default function Landing({ onStart }) {
       </section>
 
       <footer className="footer">
-        <span>© {YEAR} Unblink</span>
+        <span>© {YEAR} Smarantic · from <em>smaran</em>, Sanskrit for remembrance</span>
         <span>Templates are a starting point, not legal advice.</span>
       </footer>
     </div>

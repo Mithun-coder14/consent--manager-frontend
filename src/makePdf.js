@@ -28,8 +28,8 @@ function wrap(text, font, size, maxWidth) {
 export async function makeAgreementPdf(doc, fileName) {
   const pdf = await PDFDocument.create()
   pdf.setTitle(doc.title)
-  pdf.setCreator('Unblink')
-  pdf.setProducer('Unblink')
+  pdf.setCreator('Smarantic')
+  pdf.setProducer('Smarantic')
 
   const regular = await pdf.embedFont(StandardFonts.TimesRoman)
   const bold = await pdf.embedFont(StandardFonts.TimesRomanBold)
@@ -81,7 +81,7 @@ export async function makeAgreementPdf(doc, fileName) {
   y -= 10
   write('Signatures', { font: bold, size: 12, gap: 8 })
   write(
-    'Each party signs this agreement electronically on Unblink. The time of each signature and a fingerprint of this document are recorded on the Base blockchain, so any later change to this file can be detected.',
+    'Each party signs this agreement electronically on Smarantic. The time of each signature and a fingerprint of this document are recorded on the Base blockchain, so any later change to this file can be detected.',
     { size: 10, color: MUTED, gap: 3 },
   )
   y -= 16

@@ -12,6 +12,7 @@ import { typeInfo, STATUS, formatDate } from '../agreementTypes'
 import Icon from './Icon'
 import AiSummary from './AiSummary'
 import EsignPanel from './EsignPanel'
+import { announce } from '../notify'
 
 function readInviteFromUrl() {
   const match = window.location.hash.match(/invite=(0x[0-9a-fA-F]{64})/)
@@ -101,6 +102,8 @@ function AgreementView({ agreementId: propId }) {
       const data = encodeFunctionData({ abi: AGREEMENT_REGISTRY_ABI, functionName, args: [agreementId] })
       await sendTx({ to: AGREEMENT_REGISTRY_ADDRESS, data })
       setMessage(successText)
+      if (functionName === 'signAgreement') announce('signed', agreementId)
+      if (functionName === 'declineAgreement') announce('declined', agreementId)
       await refetch()
     } catch (err) {
       console.error(`${functionName} error:`, err)
@@ -131,6 +134,7 @@ function AgreementView({ agreementId: propId }) {
       await sendTx({ to: AGREEMENT_REGISTRY_ADDRESS, data })
       window.history.replaceState(null, '', window.location.pathname)
       setMessage('You have signed. It is recorded on the blockchain.')
+      announce('signed', agreementId)
       await refetch()
     } catch (err) {
       console.error('claimAndSign error:', err)
@@ -313,7 +317,7 @@ function AgreementView({ agreementId: propId }) {
                   <Icon name={copied ? 'check' : 'copy'} size={15} /> {copied ? 'Copied' : 'Copy'}
                 </button>
                 <a className="btn btn-outline btn-sm" target="_blank" rel="noopener noreferrer"
-                  href={`https://wa.me/?text=${encodeURIComponent(`Please review and sign "${agreement.title}" on Unblink: ${shareLink}`)}`}>
+                  href={`https://wa.me/?text=${encodeURIComponent(`Please review and sign "${agreement.title}" on Smarantic: ${shareLink}`)}`}>
                   <Icon name="whatsapp" size={15} /> WhatsApp
                 </a>
               </div>

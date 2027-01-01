@@ -1,6 +1,6 @@
-// Unblink service worker: makes the app installable and lets the shell open offline.
+// Smarantic service worker: makes the app installable and lets the shell open offline.
 // Agreement data and documents always come from the network and are never cached.
-const CACHE = 'unblink-shell-v1'
+const CACHE = 'smarantic-shell-v1'
 const SHELL = ['/', '/manifest.webmanifest', '/favicon.svg', '/icon-192.png', '/icon-512.png']
 
 self.addEventListener('install', (event) => {

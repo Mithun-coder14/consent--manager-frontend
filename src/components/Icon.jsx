@@ -52,8 +52,8 @@ export function Logo({ size = 28 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 32 32" aria-hidden="true">
       <rect width="32" height="32" rx="9" fill="#0f6e56" />
-      <path d="M5.5 16s4-6.5 10.5-6.5S26.5 16 26.5 16s-4 6.5-10.5 6.5S5.5 16 5.5 16z" fill="none" stroke="#fff" strokeWidth="2" strokeLinejoin="round" />
-      <path d="M12.8 16.2l2.2 2.2 4.3-4.6" fill="none" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx="16" cy="16" r="9" fill="none" stroke="#fff" strokeWidth="2" strokeDasharray="49 8" transform="rotate(-18 16 16)" />
+      <path d="M11.8 16.3l2.9 2.9 5.6-6" fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }

@@ -17,7 +17,7 @@ const IDENTIFIER_PATTERN = /^([^\s@]+@[^\s@]+\.[^\s@]+|[6-9]\d{9})$/ // email or
 // so no database is needed. The newest one wins.
 async function loadRecord(agreementId) {
   const result = await pinata.files.public.list()
-    .keyvalues({ app: 'unblink', kind: 'esign', agreementId: agreementId.toLowerCase() })
+    .keyvalues({ app: 'smarantic', kind: 'esign', agreementId: agreementId.toLowerCase() })
   const latest = (result.files || []).sort((a, b) => b.created_at.localeCompare(a.created_at))[0]
   if (!latest) return null
   return JSON.parse(decryptDocument(await fetchFromGateway(latest.cid)).toString('utf8'))
@@ -26,7 +26,7 @@ async function loadRecord(agreementId) {
 async function saveRecord(agreementId, record) {
   const bytes = encryptDocument(Buffer.from(JSON.stringify(record)))
   await pinata.upload.public.file(new File([bytes], 'esign.lxc'))
-    .keyvalues({ app: 'unblink', kind: 'esign', agreementId: agreementId.toLowerCase() })
+    .keyvalues({ app: 'smarantic', kind: 'esign', agreementId: agreementId.toLowerCase() })
 }
 
 // What the browser is allowed to see: no identifiers (emails / phone numbers)
@@ -97,7 +97,7 @@ export default async function handler(req, res) {
         if (status.state === 'completed' && !record.signedCid) {
           const signedPdf = await provider.downloadSigned(record.requestId)
           const upload = await pinata.upload.public.file(new File([encryptDocument(signedPdf)], 'esigned.lxc'))
-            .keyvalues({ app: 'unblink', kind: 'esigned', agreementId: agreementId.toLowerCase() })
+            .keyvalues({ app: 'smarantic', kind: 'esigned', agreementId: agreementId.toLowerCase() })
           record.signedCid = upload.cid
         }
         await saveRecord(agreementId, record)

@@ -24,7 +24,7 @@ export default async function handler(req, res) {
 
     const encrypted = encryptDocument(plain)
     const file = new File([encrypted], 'agreement.lxc', { type: 'application/octet-stream' })
-    const upload = await pinata.upload.public.file(file).keyvalues({ app: 'unblink', kind: 'document' })
+    const upload = await pinata.upload.public.file(file).keyvalues({ app: 'smarantic', kind: 'document' })
 
     return res.status(200).json({ cid: upload.cid })
   } catch (err) {

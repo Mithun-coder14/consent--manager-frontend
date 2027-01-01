@@ -48,7 +48,7 @@ function RegisterBusiness() {
         <div className="empty-state" style={{ padding: 0 }}><div className="icon"><Icon name="checkCircle" size={28} /></div></div>
         <h1 className="page-title" style={{ fontSize: 24, marginBottom: 8 }}>Business registered</h1>
         <p className="muted" style={{ marginBottom: 12 }}>
-          People can now find you on Unblink as <strong>{form.slug}</strong>.
+          People can now find you on Smarantic as <strong>{form.slug}</strong>.
         </p>
         <a
           href={`https://basescan.org/tx/${txHash}`}
