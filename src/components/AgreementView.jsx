@@ -6,23 +6,12 @@ import { privateKeyToAccount } from 'viem/accounts'
 import { AGREEMENT_REGISTRY_ADDRESS, AGREEMENT_REGISTRY_ABI } from '../contracts/config'
 import { summarizeTandC } from '../groq'
 import { useLexWallet, publicClient } from '../useLexWallet'
-import { ipfsUrl, fetchFromIPFS } from '../pinata'
-import { extractText } from '../extractText'
-
-const STATUS_MAP = {
-  0: { label: 'Draft', class: 'badge-purple' },
-  1: { label: 'Pending Signatures', class: 'badge-amber' },
-  2: { label: 'Active', class: 'badge-green' },
-  3: { label: 'Expired', class: 'badge-red' },
-  4: { label: 'Declined', class: 'badge-red' },
-  5: { label: 'Cancelled', class: 'badge-red' },
-}
-
-const TYPE_ICONS = {
-  tandc: '📋', rental: '🏠', employment: '💼',
-  nda: '🔒', freelance: '💻', insurance: '🛡️',
-  lease: '🔑', partnership: '🤝',
-}
+import { fetchDocument, detectMimeType } from '../pinata'
+import { typeInfo, STATUS, formatDate } from '../agreementTypes'
+import Icon from './Icon'
+import AiSummary from './AiSummary'
+import EsignPanel from './EsignPanel'
+import { announce } from '../notify'
 
 function readInviteFromUrl() {
   const match = window.location.hash.match(/invite=(0x[0-9a-fA-F]{64})/)
@@ -44,9 +33,13 @@ function AgreementView({ agreementId: propId }) {
   const [isPending, setIsPending] = useState(false)
   const [message, setMessage] = useState(null)
   const [error, setError] = useState(null)
+  const [copied, setCopied] = useState(false)
+
+  const [doc, setDoc] = useState(null) // { bytes, verified, encrypted, url }
+  const [docLoading, setDocLoading] = useState(false)
+  const [docError, setDocError] = useState(null)
   const [summarizing, setSummarizing] = useState(false)
   const [aiSummary, setAiSummary] = useState(null)
-  const [copied, setCopied] = useState(false)
 
   const { data: agreement, refetch } = useReadContract({
     address: AGREEMENT_REGISTRY_ADDRESS,
@@ -56,6 +49,50 @@ function AgreementView({ agreementId: propId }) {
     query: { enabled: !!agreementId },
   })
 
+  const unclaimed = agreement?.partyB?.toLowerCase() === zeroAddress
+  // The invite key also lets its holder read the document before they join
+  const viewInviteKey = unclaimed ? inviteKey : null
+
+  const loadDocument = async () => {
+    if (doc) return doc
+    setDocLoading(true)
+    setDocError(null)
+    try {
+      const result = await fetchDocument(agreementId, viewInviteKey)
+      const url = URL.createObjectURL(new Blob([result.bytes], { type: detectMimeType(result.bytes) }))
+      const loaded = { ...result, url }
+      setDoc(loaded)
+      return loaded
+    } catch (err) {
+      setDocError(err.message)
+      return null
+    } finally {
+      setDocLoading(false)
+    }
+  }
+
+  const openDocument = async () => {
+    // Open the tab during the click so phone browsers don't block it
+    const tab = doc ? null : window.open('', '_blank')
+    const loaded = await loadDocument()
+    if (!loaded) { tab?.close(); return }
+    if (tab) tab.location.href = loaded.url
+    else window.open(loaded.url, '_blank')
+  }
+
+  const handleSummarize = async () => {
+    setSummarizing(true)
+    try {
+      const loaded = await loadDocument()
+      if (!loaded) return
+      setAiSummary(await summarizeTandC(await (await import('../extractText')).extractText(loaded.bytes.slice(0))))
+    } catch (err) {
+      setDocError('Could not summarise: ' + err.message)
+    } finally {
+      setSummarizing(false)
+    }
+  }
+
   const runAction = async (functionName, successText) => {
     setError(null)
     setMessage(null)
@@ -64,6 +101,8 @@ function AgreementView({ agreementId: propId }) {
       const data = encodeFunctionData({ abi: AGREEMENT_REGISTRY_ABI, functionName, args: [agreementId] })
       await sendTx({ to: AGREEMENT_REGISTRY_ADDRESS, data })
       setMessage(successText)
+      if (functionName === 'signAgreement') announce('signed', agreementId)
+      if (functionName === 'declineAgreement') announce('declined', agreementId)
       await refetch()
     } catch (err) {
       console.error(`${functionName} error:`, err)
@@ -78,28 +117,23 @@ function AgreementView({ agreementId: propId }) {
     setMessage(null)
     setIsPending(true)
     try {
-      // 1. Ask the contract what the invite key must sign for THIS wallet
+      // The invite key authorises this account as the second party, then claim + sign go in one free transaction
       const digest = await publicClient.readContract({
         address: AGREEMENT_REGISTRY_ADDRESS,
         abi: AGREEMENT_REGISTRY_ABI,
         functionName: 'getInviteDigest',
         args: [agreementId, address],
       })
-
-      // 2. Invite key authorizes this wallet as Party B (happens locally, nothing sent)
       const inviteSignature = await privateKeyToAccount(inviteKey).signMessage({ message: { raw: digest } })
-
-      // 3. Claim + sign in one sponsored transaction
       const data = encodeFunctionData({
         abi: AGREEMENT_REGISTRY_ABI,
         functionName: 'claimAndSign',
         args: [agreementId, inviteSignature],
       })
       await sendTx({ to: AGREEMENT_REGISTRY_ADDRESS, data })
-
-      // Remove the used invite from the URL
       window.history.replaceState(null, '', window.location.pathname)
-      setMessage('Signed on Base — free!')
+      setMessage('You have signed. It is recorded on the blockchain.')
+      announce('signed', agreementId)
       await refetch()
     } catch (err) {
       console.error('claimAndSign error:', err)
@@ -109,47 +143,43 @@ function AgreementView({ agreementId: propId }) {
     }
   }
 
-    const handleSummarize = async () => {
-    if (!agreement?.ipfsCID) return
-    setSummarizing(true)
-    try {
-      const response = await fetchFromIPFS(agreement.ipfsCID)
-      const text = await extractText(await response.arrayBuffer())
-      setAiSummary(await summarizeTandC(text))
-    } catch (err) {
-      console.error('Summarize error:', err)
-      alert('Could not summarize: ' + err.message)
-    } finally {
-      setSummarizing(false)
-    }
-  }
-
-
   const backButton = (
-    <button className="btn btn-outline" style={{ marginBottom: '16px', padding: '6px 14px', fontSize: '12px' }}
-      onClick={() => navigate('/')}>
-      ← Back to dashboard
+    <button className="btn btn-ghost btn-sm" style={{ marginBottom: 14, marginLeft: -12 }} onClick={() => navigate('/')}>
+      <Icon name="arrowLeft" size={16} /> Your agreements
     </button>
   )
 
   if (!agreement) return (
     <div>
       {backButton}
-      <div className="empty-state"><p className="pulse">Loading agreement...</p></div>
+      <div className="empty-state"><p className="pulse">Loading agreement…</p></div>
+    </div>
+  )
+
+  if (agreement.partyA === zeroAddress) return (
+    <div>
+      {backButton}
+      <div className="card empty-state">
+        <div className="icon"><Icon name="alert" size={26} /></div>
+        <p style={{ fontWeight: 600, color: 'var(--text)' }}>Agreement not found</p>
+        <p>Check that you opened the full link you were sent.</p>
+      </div>
     </div>
   )
 
   const status = Number(agreement.status)
   const pending = status === 1
-  const unclaimed = agreement.partyB?.toLowerCase() === zeroAddress
-  const isPartyA = agreement.partyA?.toLowerCase() === address?.toLowerCase()
-  const isPartyB = !unclaimed && agreement.partyB?.toLowerCase() === address?.toLowerCase()
+  const me = address?.toLowerCase()
+  const isPartyA = agreement.partyA?.toLowerCase() === me
+  const isPartyB = !unclaimed && agreement.partyB?.toLowerCase() === me
+  const isParty = isPartyA || isPartyB
 
   const canSignA = pending && isPartyA && !agreement.signedByA
   const canSignB = pending && isPartyB && !agreement.signedByB
   const canClaim = pending && unclaimed && !!inviteKey && !isPartyA
   const canDecline = pending && isPartyB && !agreement.signedByB
   const canCancel = pending && isPartyA
+  const canReadDocument = isParty || (unclaimed && !!inviteKey)
 
   const shareLink = isPartyA && unclaimed && storedInvite
     ? `${window.location.origin}/agreement/${agreementId}#invite=${storedInvite}`
@@ -161,186 +191,197 @@ function AgreementView({ agreementId: propId }) {
     setTimeout(() => setCopied(false), 2000)
   }
 
-  const endDate = new Date(Number(agreement.endDate) * 1000).toLocaleDateString()
-  const createdAt = new Date(Number(agreement.createdAt) * 1000).toLocaleDateString()
+  const type = typeInfo(agreement.agreementType)
+  const parties = [
+    { role: isPartyA ? 'You' : 'Sent by', name: agreement.partyAName, signed: agreement.signedByA },
+    {
+      role: isPartyB ? 'You' : canClaim ? 'You (invited)' : 'Signing with',
+      name: agreement.partyBName || 'Invited person',
+      signed: agreement.signedByB,
+      note: unclaimed && pending ? 'Hasn\'t opened the invite yet' : '',
+    },
+  ]
 
   return (
     <div>
       {backButton}
 
-      <div className="card card-glow" style={{ marginBottom: '16px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px', gap: '12px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-            <span style={{ fontSize: '32px' }}>{TYPE_ICONS[agreement.agreementType] || '📄'}</span>
-            <div>
-              <p style={{ fontWeight: '700', fontSize: '18px' }}>{agreement.title}</p>
-              {agreement.description && (
-                <p style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '4px' }}>{agreement.description}</p>
-              )}
-            </div>
+      {/* Title */}
+      <div className="row" style={{ alignItems: 'flex-start', marginBottom: 18, gap: 14 }}>
+        <div className="type-tile" style={{ width: 48, height: 48 }}><Icon name={type.icon} size={22} /></div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <h1 className="page-title" style={{ fontSize: 26, overflowWrap: 'anywhere' }}>{agreement.title}</h1>
+          <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+            <span className={`badge ${STATUS[status]?.badge}`}>{STATUS[status]?.label}</span>
+            <span className="small muted">{type.label}</span>
           </div>
-          <span className={`badge ${STATUS_MAP[status]?.class}`}>{STATUS_MAP[status]?.label}</span>
+          {agreement.description && <p className="small muted" style={{ marginTop: 8 }}>{agreement.description}</p>}
         </div>
+      </div>
 
-        {/* Parties */}
-        <div style={{ display: 'flex', gap: '12px', marginBottom: '16px' }}>
-          {[
-            { label: 'PARTY A', name: agreement.partyAName, signed: agreement.signedByA, me: isPartyA, note: '' },
-            { label: 'PARTY B', name: agreement.partyBName || 'Invited party', signed: agreement.signedByB,
-              me: isPartyB, note: unclaimed ? 'Invite not opened yet' : '' },
-          ].map(p => (
-            <div key={p.label} style={{
-              flex: 1, padding: '12px', borderRadius: '10px',
-              background: p.signed ? 'var(--green-dim)' : 'var(--bg-card)',
-              border: `1px solid ${p.signed ? 'rgba(16,185,129,0.3)' : 'var(--border)'}`,
-            }}>
-              <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '4px' }}>
-                {p.label}{p.me ? ' · YOU' : ''}
-              </p>
-              <p style={{ fontSize: '13px', fontWeight: '600' }}>{p.name}</p>
-              <p style={{ fontSize: '11px', color: p.signed ? 'var(--green)' : 'var(--amber)', marginTop: '4px' }}>
-                {p.signed ? '✓ Signed' : '○ Pending'}
-              </p>
-              {p.note && <p style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '2px' }}>{p.note}</p>}
+      {/* Parties + actions */}
+      <div className="card">
+        <div className="party-grid">
+          {parties.map(p => (
+            <div key={p.role + p.name} className={`party ${p.signed ? 'signed' : ''}`}>
+              <div className="party-role">{p.role}</div>
+              <div className="party-name">{p.name}</div>
+              <div className="party-state" style={{ color: p.signed ? 'var(--green)' : 'var(--amber)' }}>
+                <Icon name={p.signed ? 'check' : 'clock'} size={14} /> {p.signed ? 'Signed' : 'Not signed yet'}
+              </div>
+              {p.note && <div className="tiny muted" style={{ marginTop: 2 }}>{p.note}</div>}
             </div>
           ))}
         </div>
 
-        {/* Details */}
-        <div style={{ marginBottom: '16px' }}>
-          {[
-            { label: 'Created', value: createdAt },
-            { label: 'Expires', value: endDate },
-            { label: 'Type', value: agreement.agreementType },
-          ].map(({ label, value }) => (
-            <div key={label} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>{label}</span>
-              <span style={{ fontSize: '12px', color: 'var(--text-dim)' }}>{value}</span>
-            </div>
-          ))}
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Document</span>
-            <a href={ipfsUrl(agreement.ipfsCID)} target="_blank" rel="noopener noreferrer"
-              style={{ fontSize: '12px', color: 'var(--purple-bright)' }}>View on IPFS ↗</a>
-          </div>
-          <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Blockchain proof</span>
-            <a href={`https://basescan.org/address/${AGREEMENT_REGISTRY_ADDRESS}`} target="_blank" rel="noopener noreferrer"
-              style={{ fontSize: '12px', color: 'var(--purple-bright)' }}>View on Basescan ↗</a>
-          </div>
-        </div>
+        {(canClaim || canSignA || canSignB || canDecline) && <div className="divider" />}
 
-        {/* Share */}
-        {isPartyA && (
-          <button className="btn btn-outline" style={{ width: '100%', marginBottom: '12px' }} onClick={copyShareLink}>
-            {copied ? '✅ Link copied!' : unclaimed && storedInvite ? '🔗 Copy invite link' : '🔗 Copy agreement link'}
-          </button>
-        )}
-        {isPartyA && unclaimed && !storedInvite && pending && (
-          <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginBottom: '12px', textAlign: 'center' }}>
-            The invite link was created on another device — use the link you saved when you created this agreement.
-          </p>
-        )}
-
-        {/* AI */}
-        <button className="btn btn-outline" style={{ width: '100%', marginBottom: '12px' }}
-          onClick={handleSummarize} disabled={summarizing}>
-          {summarizing ? <span className="pulse">🤖 AI analyzing...</span> : '🤖 Explain in plain English'}
-        </button>
-
-        {aiSummary && (
-          <div style={{
-            padding: '12px', borderRadius: '10px', background: 'var(--purple-dim)',
-            border: '1px solid rgba(139,92,246,0.2)', marginBottom: '12px',
-          }}>
-            <p style={{ fontSize: '13px', color: 'var(--text-dim)', lineHeight: '1.6', marginBottom: '8px' }}>
-              {aiSummary.summary}
-            </p>
-            <span className={`badge ${aiSummary.risk_level === 'High' ? 'badge-red' : aiSummary.risk_level === 'Medium' ? 'badge-amber' : 'badge-green'}`}>
-              Risk: {aiSummary.risk_level}
-            </span>
-          </div>
-        )}
-
-        {/* Actions */}
         {canClaim && (
-          <button className="btn btn-primary" style={{ width: '100%' }} disabled={isPending || !ready || !address}
-            onClick={handleClaimAndSign}>
-            {!ready ? <span className="pulse">⏳ Preparing wallet...</span>
-              : isPending ? <span className="pulse">⏳ Signing...</span>
-              : `✍️ Sign as ${agreement.partyBName || 'Party B'} — free`}
-          </button>
+          <>
+            <p className="small muted" style={{ marginBottom: 12 }}>
+              {agreement.partyAName} has asked you to sign this agreement. Read the document below first.
+            </p>
+            <button className="btn btn-primary btn-lg btn-block" disabled={isPending || !ready || !address} onClick={handleClaimAndSign}>
+              {!ready ? <><span className="spinner" /> Setting up your account…</>
+                : isPending ? <><span className="spinner" /> Signing…</>
+                : <><Icon name="pen" size={17} /> Sign as {agreement.partyBName || 'the invited person'}</>}
+            </button>
+          </>
         )}
 
         {(canSignA || canSignB || canDecline) && (
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div className="row" style={{ gap: 10 }}>
             {canDecline && (
-              <button className="btn btn-danger" style={{ flex: 1 }} disabled={isPending || !ready}
-                onClick={() => runAction('declineAgreement', 'Agreement declined.')}>
+              <button className="btn btn-danger" disabled={isPending || !ready}
+                onClick={() => { if (confirm('Decline this agreement?')) runAction('declineAgreement', 'You declined this agreement.') }}>
                 Decline
               </button>
             )}
             {(canSignA || canSignB) && (
-              <button className="btn btn-primary" style={{ flex: 2 }} disabled={isPending || !ready}
-                onClick={() => runAction('signAgreement', 'Signed on Base — free!')}>
-                {!ready ? <span className="pulse">⏳ Preparing wallet...</span>
-                  : isPending ? <span className="pulse">⏳ Signing...</span>
-                  : '✍️ Sign Agreement — free'}
+              <button className="btn btn-primary btn-lg" style={{ flex: 1 }} disabled={isPending || !ready}
+                onClick={() => runAction('signAgreement', 'You have signed. It is recorded on the blockchain.')}>
+                {!ready ? <><span className="spinner" /> Setting up your account…</>
+                  : isPending ? <><span className="spinner" /> Signing…</>
+                  : <><Icon name="pen" size={17} /> Sign agreement</>}
               </button>
             )}
           </div>
         )}
 
+        {pending && isPartyA && agreement.signedByA && (
+          <div className="notice success"><Icon name="checkCircle" size={17} />
+            <span>{unclaimed ? 'You have signed. Send the invite link to the other person.' : 'You have signed. Waiting for the other person.'}</span>
+          </div>
+        )}
+        {pending && isPartyB && agreement.signedByB && (
+          <div className="notice success"><Icon name="checkCircle" size={17} /><span>You have signed. Waiting for {agreement.partyAName}.</span></div>
+        )}
+        {status === 2 && (
+          <div className="notice success"><Icon name="shield" size={17} />
+            <span>Both of you have signed. The signatures and document fingerprint are on the blockchain and can't be changed.</span>
+          </div>
+        )}
+        {pending && unclaimed && !inviteKey && !isPartyA && (
+          <div className="notice info"><Icon name="info" size={17} /><span>This agreement is waiting for its invited person. Open the exact link you were sent.</span></div>
+        )}
+        {pending && !unclaimed && !isParty && address && (
+          <div className="notice neutral"><Icon name="info" size={17} /><span>You're viewing this agreement, but you're not one of the people signing it.</span></div>
+        )}
+        {message && <div className="notice success"><Icon name="checkCircle" size={17} /><span>{message}</span></div>}
+        {error && <div className="notice error"><Icon name="alert" size={17} /><span style={{ overflowWrap: 'anywhere' }}>{error}</span></div>}
+
         {canCancel && (
-          <button className="btn btn-danger" style={{ width: '100%', marginTop: '8px' }} disabled={isPending || !ready}
+          <button className="btn btn-ghost btn-sm" style={{ marginTop: 10, marginLeft: -12, color: 'var(--red)' }} disabled={isPending || !ready}
             onClick={() => { if (confirm('Cancel this agreement? This cannot be undone.')) runAction('cancelAgreement', 'Agreement cancelled.') }}>
-            Cancel Agreement
+            Cancel this agreement
           </button>
         )}
+      </div>
 
-        {/* Status messages */}
-        {pending && isPartyA && agreement.signedByA && (
-          <div className="tx-status success" style={{ marginTop: '12px' }}>
-            <span>✅</span>
-            <span>{unclaimed ? 'You have signed. Send the invite link to the other party.' : 'You have signed. Waiting for the other party.'}</span>
+      {/* Share */}
+      {isPartyA && pending && (
+        <div className="card">
+          <div className="row-between" style={{ flexWrap: 'wrap' }}>
+            <div>
+              <p style={{ fontWeight: 600 }}>{unclaimed ? 'Invite link' : 'Agreement link'}</p>
+              <p className="small muted">
+                {unclaimed && storedInvite ? `Only send this to ${agreement.partyBName} — it lets them read and sign.`
+                  : unclaimed ? 'The invite link was created on another device. Use the link you saved then.'
+                  : 'Share this so the other person can find it quickly.'}
+              </p>
+            </div>
+            {(!unclaimed || storedInvite) && (
+              <div className="row" style={{ gap: 8 }}>
+                <button className="btn btn-outline btn-sm" onClick={copyShareLink}>
+                  <Icon name={copied ? 'check' : 'copy'} size={15} /> {copied ? 'Copied' : 'Copy'}
+                </button>
+                <a className="btn btn-outline btn-sm" target="_blank" rel="noopener noreferrer"
+                  href={`https://wa.me/?text=${encodeURIComponent(`Please review and sign "${agreement.title}" on Smarantic: ${shareLink}`)}`}>
+                  <Icon name="whatsapp" size={15} /> WhatsApp
+                </a>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Document */}
+      <div className="card">
+        <p className="section-title">Document</p>
+        {canReadDocument ? (
+          <>
+            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn btn-outline" onClick={openDocument} disabled={docLoading}>
+                {docLoading ? <><span className="spinner" /> Opening…</> : <><Icon name="eye" size={16} /> Open document</>}
+              </button>
+              <button className="btn btn-outline" onClick={handleSummarize} disabled={summarizing || docLoading}>
+                {summarizing ? <><span className="spinner" /> Reading…</> : <><Icon name="sparkle" size={16} /> Explain in plain English</>}
+              </button>
+              {doc && (
+                <a className="btn btn-ghost" href={doc.url} download={`${agreement.title.replace(/[^a-z0-9]+/gi, '-')}`}>
+                  Download
+                </a>
+              )}
+            </div>
+
+            {doc && (doc.verified ? (
+              <div className="notice success"><Icon name="shield" size={17} />
+                <span>This file matches the fingerprint recorded on the blockchain — it hasn't been changed since it was created.</span>
+              </div>
+            ) : (
+              <div className="notice error"><Icon name="alert" size={17} />
+                <span>This file does not match the fingerprint recorded on the blockchain. Don't rely on it until you've checked with the other person.</span>
+              </div>
+            ))}
+            {doc && !doc.encrypted && (
+              <p className="hint">This document was stored before encryption was added, so its file on IPFS is not encrypted.</p>
+            )}
+            {docError && <div className="notice error"><Icon name="alert" size={17} /><span>{docError}</span></div>}
+            <div style={{ marginTop: aiSummary ? 16 : 0 }}><AiSummary summary={aiSummary} /></div>
+          </>
+        ) : (
+          <div className="notice neutral" style={{ marginTop: 0 }}><Icon name="lock" size={17} />
+            <span>The document is encrypted. Only the two people signing it can open it.</span>
           </div>
         )}
+      </div>
 
-        {pending && isPartyB && agreement.signedByB && (
-          <div className="tx-status success" style={{ marginTop: '12px' }}>
-            <span>✅</span><span>You have signed. Waiting for {agreement.partyAName} to sign.</span>
-          </div>
-        )}
+      {isParty && <EsignPanel agreementId={agreementId} status={status} />}
 
-        {status === 2 && (
-          <div className="tx-status success" style={{ marginTop: '12px' }}>
-            <span>✅</span><span>Agreement is active and legally binding on blockchain.</span>
-          </div>
-        )}
-
-        {pending && unclaimed && !inviteKey && !isPartyA && (
-          <div className="tx-status pending" style={{ marginTop: '12px' }}>
-            <span>ℹ️</span>
-            <span style={{ fontSize: '12px' }}>This agreement is waiting for its invited party. Open the exact invite link you received.</span>
-          </div>
-        )}
-
-        {pending && !unclaimed && !isPartyA && !isPartyB && address && (
-          <div className="tx-status pending" style={{ marginTop: '12px' }}>
-            <span>ℹ️</span>
-            <span style={{ fontSize: '12px' }}>You're viewing this agreement but you're not one of the signing parties.</span>
-          </div>
-        )}
-
-        {message && (
-          <div className="tx-status success" style={{ marginTop: '12px' }}><span>✅</span><span>{message}</span></div>
-        )}
-
-        {error && (
-          <div className="tx-status error" style={{ marginTop: '12px' }}>
-            <span>❌</span><span style={{ fontSize: '12px', wordBreak: 'break-word' }}>{error}</span>
-          </div>
-        )}
+      {/* Record */}
+      <div className="card">
+        <p className="section-title">Blockchain record</p>
+        <dl>
+          <div className="kv"><dt>Created</dt><dd>{formatDate(agreement.createdAt)}</dd></div>
+          {Number(agreement.signedAt) > 0 && <div className="kv"><dt>Fully signed</dt><dd>{formatDate(agreement.signedAt)}</dd></div>}
+          <div className="kv"><dt>Ends</dt><dd>{formatDate(agreement.endDate)}</dd></div>
+          <div className="kv"><dt>Document fingerprint</dt><dd className="mono tiny" title={agreement.contentHash}>{agreement.contentHash.slice(0, 14)}…{agreement.contentHash.slice(-8)}</dd></div>
+          <div className="kv"><dt>Record</dt><dd>
+            <a href={`https://basescan.org/address/${AGREEMENT_REGISTRY_ADDRESS}`} target="_blank" rel="noopener noreferrer">
+              View on Basescan <Icon name="external" size={12} />
+            </a>
+          </dd></div>
+        </dl>
       </div>
     </div>
   )

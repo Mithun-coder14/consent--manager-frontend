@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { encodeFunctionData } from 'viem'
 import { AGREEMENT_REGISTRY_ADDRESS, AGREEMENT_REGISTRY_ABI } from '../contracts/config'
 import { useLexWallet } from '../useLexWallet'
+import Icon from './Icon'
 
 function RegisterBusiness() {
   const { address, sendTx, ready } = useLexWallet()
@@ -43,13 +44,11 @@ function RegisterBusiness() {
 
   if (isSuccess) {
     return (
-      <div className="card card-glow" style={{ textAlign: 'center', padding: '40px' }}>
-        <p style={{ fontSize: '48px', marginBottom: '16px' }}>🎉</p>
-        <p style={{ fontSize: '18px', fontWeight: '700', marginBottom: '8px' }}>
-          Business Registered!
-        </p>
-        <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '12px' }}>
-          Users can now find you as <strong>{form.slug}</strong>
+      <div className="card" style={{ textAlign: 'center', padding: '36px' }}>
+        <div className="empty-state" style={{ padding: 0 }}><div className="icon"><Icon name="checkCircle" size={28} /></div></div>
+        <h1 className="page-title" style={{ fontSize: 24, marginBottom: 8 }}>Business registered</h1>
+        <p className="muted" style={{ marginBottom: 12 }}>
+          People can now find you on Smarantic as <strong>{form.slug}</strong>.
         </p>
         <a
           href={`https://basescan.org/tx/${txHash}`}
@@ -57,21 +56,22 @@ function RegisterBusiness() {
           rel="noopener noreferrer"
           style={{ fontSize: '12px', color: 'var(--purple-bright)' }}
         >
-          View transaction on Basescan ↗
+          View the blockchain record <Icon name="external" size={12} />
         </a>
       </div>
     )
   }
 
   return (
-    <div className="card">
-      <p className="section-title">Register your business</p>
-      <p style={{ fontSize: '13px', color: 'var(--text-muted)', marginBottom: '16px' }}>
-        Register once — users can find you by name instead of wallet address.
+    <div>
+      <h1 className="page-title">Business profile</h1>
+      <p className="page-sub" style={{ marginBottom: 20 }}>
+        Register once so customers and partners can find you by name and send you agreements directly.
       </p>
+    <div className="card">
 
-      <div style={{ marginBottom: '12px' }}>
-        <label className="label">Business Name</label>
+      <div className="field">
+        <label className="label">Business name</label>
         <input
           className="input"
           placeholder="e.g. NexaTech Solutions"
@@ -80,23 +80,21 @@ function RegisterBusiness() {
         />
       </div>
 
-      <div style={{ marginBottom: '20px' }}>
-        <label className="label">Unique Slug (your URL)</label>
+      <div className="field">
+        <label className="label">Business ID</label>
         <input
           className="input"
           placeholder="e.g. nexatech2"
           value={form.slug}
           onChange={handleSlugChange}
         />
-        <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
-          Lowercase letters, numbers and hyphens only
-        </p>
+        <p className="hint">Lowercase letters, numbers and hyphens. People type this to find you.</p>
       </div>
 
       {error && (
-        <div className="tx-status error" style={{ marginBottom: '12px' }}>
-          <span>❌</span>
-          <span style={{ fontSize: '12px', wordBreak: 'break-word' }}>{error}</span>
+        <div className="notice error" style={{ marginBottom: 12 }}>
+          <Icon name="alert" size={17} />
+          <span style={{ overflowWrap: 'anywhere' }}>{error}</span>
         </div>
       )}
 
@@ -107,17 +105,18 @@ function RegisterBusiness() {
         disabled={isPending || !ready}
       >
         {!ready
-          ? <span className="pulse">⏳ Preparing wallet...</span>
+          ? <><span className="spinner" /> Setting up your account…</>
           : isPending
-            ? <span className="pulse">⏳ Registering...</span>
-            : '⚡ Register Business — free'}
+            ? <><span className="spinner" /> Registering…</>
+            : 'Register business — free'}
       </button>
 
       {address && (
-        <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '12px', textAlign: 'center', fontFamily: 'monospace' }}>
-          Smart wallet: {address}
+        <p className="tiny muted mono" style={{ marginTop: 12, textAlign: 'center', overflowWrap: 'anywhere' }}>
+          Account address: {address}
         </p>
       )}
+    </div>
     </div>
   )
 }
