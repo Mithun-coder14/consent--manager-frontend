@@ -26,7 +26,8 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
   })
 }
 
-const privyAppId = import.meta.env.VITE_PRIVY_APP_ID
+// Tolerate stray quotes or whitespace from copy-pasting the value into Vercel
+const privyAppId = (import.meta.env.VITE_PRIVY_APP_ID || '').trim().replace(/^['"]|['"]$/g, '')
 
 if (!privyAppId) {
   createRoot(document.getElementById('root')).render(
